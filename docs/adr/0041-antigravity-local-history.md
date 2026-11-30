@@ -39,8 +39,18 @@ and `output_tokens`. Logged output already includes thinking. Only the
 database gives a separate reasoning count. Prompt history, chunk copies and
 RPC-derived exports supply no additional usage.
 
+Count the first accepted model reply after an explicit user input as one human
+turn. Replay database steps in `steps.idx` order, matching model replies to
+accepted generations by response ID or compatible generation index. Step type
+14 with metadata source 4 records explicit user input. Step type 15 with
+source 2 records a model reply. Transcripts record the same boundary as
+`USER_INPUT` from `USER_EXPLICIT` followed by `PLANNER_RESPONSE` from `MODEL`.
+Repeated steps and replies with rejected or zero usage do not consume a turn.
+An unanswered input contributes zero turns. Databases without step history
+continue to supply their recorded usage.
+
 Preserve the observed model label in input shards. The shared model mapping
 boundary removes terminal Gemini effort qualifiers for default grouping and
 pricing, including on observations from other clients. Explicit user rules
-still see the original spelling. Generation cache schema 21 retires aggregates
-with the previous identities and dates.
+still see the original spelling. Generation cache schema 22 retires aggregates
+that predate human-turn accounting.

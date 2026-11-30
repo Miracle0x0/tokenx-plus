@@ -640,39 +640,57 @@ fn encode_proto_len_field(field: u64, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn write_single_antigravity_fixture(db_path: &Path) {
+fn write_antigravity_turn_fixture(db_path: &Path) {
     std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
     let conn = rusqlite::Connection::open(db_path).unwrap();
     conn.execute_batch(
-        "CREATE TABLE gen_metadata (idx integer, data blob, size integer);
-         CREATE TABLE trajectory_metadata_blob (id text, data blob);",
+        "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);",
     )
     .unwrap();
-
-    let mut usage = Vec::new();
-    usage.extend(encode_proto_varint_field(1, 1132));
-    usage.extend(encode_proto_varint_field(2, 12));
-    usage.extend(encode_proto_varint_field(5, 2));
-    usage.extend(encode_proto_varint_field(9, 1));
-    usage.extend(encode_proto_varint_field(10, 4));
-    usage.extend(encode_proto_len_field(11, b"response-1"));
-    let mut chat_model = encode_proto_len_field(4, &usage);
-    chat_model.extend(encode_proto_len_field(21, b"Gemini 4 Neon (Medium)"));
-    let generation = encode_proto_len_field(1, &chat_model);
-
-    let created_at = encode_proto_varint_field(1, 1_711_200_000);
-    let trajectory = encode_proto_len_field(2, &created_at);
-
-    conn.execute(
-        "INSERT INTO gen_metadata (idx, data, size) VALUES (0, ?1, 0)",
-        rusqlite::params![generation],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
-        rusqlite::params![trajectory],
-    )
-    .unwrap();
+    for step in [0, 3, 6] {
+        conn.execute(
+            "INSERT INTO steps VALUES (?1, 14, ?2)",
+            rusqlite::params![step, encode_proto_varint_field(3, 4)],
+        )
+        .unwrap();
+    }
+    // Step 4 replays the previous response after the second prompt.
+    for (step, generation) in [(1, 2), (2, 1), (4, 1), (5, 0)] {
+        let response = format!("response-{generation}");
+        let usage = [
+            encode_proto_varint_field(2, 12),
+            encode_proto_varint_field(5, 2),
+            encode_proto_varint_field(9, 1),
+            encode_proto_varint_field(10, 4),
+            encode_proto_len_field(11, response.as_bytes()),
+        ]
+        .concat();
+        let stamp = encode_proto_varint_field(1, 1_711_200_000);
+        let metadata = [
+            encode_proto_len_field(1, &stamp),
+            encode_proto_varint_field(3, 2),
+            encode_proto_len_field(9, &usage),
+        ]
+        .concat();
+        conn.execute(
+            "INSERT INTO steps VALUES (?1, 15, ?2)",
+            rusqlite::params![step, metadata],
+        )
+        .unwrap();
+        if step != 4 {
+            let chat = [
+                encode_proto_len_field(4, &usage),
+                encode_proto_len_field(21, b"Gemini 4 Neon (Medium)"),
+            ]
+            .concat();
+            conn.execute(
+                "INSERT INTO gen_metadata VALUES (?1, ?2)",
+                rusqlite::params![generation, encode_proto_len_field(1, &chat)],
+            )
+            .unwrap();
+        }
+    }
 }
 
 fn create_hermes_sqlite_db(db_path: &std::path::Path) -> rusqlite::Connection {
@@ -5306,16 +5324,31 @@ fn test_local_message_loader_honors_scanner_extra_scan_paths_for_zed_threads_db(
 fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessions_once() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join(".gemini/antigravity");
-    let mut step = serde_json::json!({
-        "type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": 1,
-        "created_at": "2026-07-20T01:00:00Z", "model": "gemini-4-neon-high",
-        "input_tokens": 10, "cache_read_tokens": 3, "output_tokens": 5, "thinking": "detail"
-    });
-    let log = step.to_string();
-    // A distinct index exposes accidental reads of a superseded log or chunk
-    // even when the fold correctly deduplicates mirrored steps.
-    step["step_index"] = 99.into();
-    let stale_log = step.to_string();
+    let reply = |index| {
+        serde_json::json!({
+            "type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": index,
+            "created_at": "2026-07-20T01:00:00Z", "model": "gemini-4-neon-high",
+            "input_tokens": 10, "cache_read_tokens": 3, "output_tokens": 5, "thinking": "detail"
+        })
+    };
+    let user = |index| {
+        serde_json::json!({
+            "type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": index
+        })
+    };
+    let log = [
+        user(0),
+        reply(1),
+        user(0),
+        reply(2),
+        user(3),
+        reply(2),
+        reply(5),
+        user(6),
+    ]
+    .map(|step| step.to_string())
+    .join("\n");
+    let stale_log = reply(99).to_string();
     for session in ["first", "second"] {
         let logs = root
             .join("brain")
@@ -5339,23 +5372,31 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
         ..Default::default()
     };
     let usage = load_test_usage(options.clone(), GroupBy::default(), None).unwrap();
-    assert_eq!(usage.total_tokens, 36);
+    assert_eq!(usage.total_tokens, 108);
+    let [day] = usage.daily.as_slice() else {
+        panic!("expected one transcript day")
+    };
+    assert_eq!((day.message_count, day.turn_count), (6, 4));
     assert_eq!(usage.models[0].session_count, 2);
 
-    write_single_antigravity_fixture(&root.join("conversations/first.db"));
+    write_antigravity_turn_fixture(&root.join("conversations/first.db"));
     for _ in 0..2 {
         let usage = load_test_usage(options.clone(), GroupBy::default(), None).unwrap();
-        assert_eq!(usage.total_tokens, 37);
+        assert_eq!(usage.total_tokens, 111);
+        assert_eq!(usage.daily.len(), 2);
+        for day in &usage.daily {
+            assert_eq!((day.message_count, day.turn_count), (3, 2));
+        }
         assert_eq!(usage.models.len(), 1);
         let model = &usage.models[0];
         assert_eq!(model.clients, [ClientId::Antigravity]);
         assert_eq!(model.model_id.as_ref(), "gemini-4-neon");
         assert_eq!(model.display_name, model.model_id);
         assert_eq!(model.session_count, 2);
-        assert_eq!(model.tokens.input, 22);
-        assert_eq!(model.tokens.cache_read, 5);
-        assert_eq!(model.tokens.output, 9);
-        assert_eq!(model.tokens.reasoning, 1);
+        assert_eq!(model.tokens.input, 66);
+        assert_eq!(model.tokens.cache_read, 15);
+        assert_eq!(model.tokens.output, 27);
+        assert_eq!(model.tokens.reasoning, 3);
     }
 }
 

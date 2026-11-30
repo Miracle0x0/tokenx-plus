@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -31,9 +32,29 @@ struct Step {
     output_tokens: i64,
 }
 
-fn parse_step(line: &[u8], session: &str) -> Result<Option<UsageRecord>, RecordRejectionReason> {
+#[derive(Default)]
+struct TranscriptTurns {
+    inputs: HashSet<u64>,
+    replies: HashSet<u64>,
+    pending: bool,
+}
+
+fn parse_step(
+    line: &[u8],
+    session: &str,
+    turns: &mut TranscriptTurns,
+) -> Result<Option<UsageRecord>, RecordRejectionReason> {
     let step: Step =
         serde_json::from_slice(line).map_err(|_| RecordRejectionReason::MalformedRecord)?;
+    if step.kind == "USER_INPUT" && step.source.as_deref() == Some("USER_EXPLICIT") {
+        if step
+            .step_index
+            .is_none_or(|index| turns.inputs.insert(index))
+        {
+            turns.pending = true;
+        }
+        return Ok(None);
+    }
     if step.kind != "PLANNER_RESPONSE" || step.source.as_deref() != Some("MODEL") {
         return Ok(None);
     }
@@ -63,9 +84,12 @@ fn parse_step(line: &[u8], session: &str) -> Result<Option<UsageRecord>, RecordR
         .created_at
         .as_deref()
         .and_then(parse_timestamp_str)
-        .filter(|ms| *ms > 0)
+        .filter(|ms| *ms > 0 && jiff::Timestamp::from_millisecond(*ms).is_ok())
         .ok_or(RecordRejectionReason::MissingTimestamp)?;
-    Ok(Some(UsageRecord::new_with_dedup(
+    if !turns.replies.insert(step_index) {
+        return Ok(None);
+    }
+    let mut record = UsageRecord::new_with_dedup(
         model,
         provider_identity::observed_provider_id("", model),
         session,
@@ -75,7 +99,9 @@ fn parse_step(line: &[u8], session: &str) -> Result<Option<UsageRecord>, RecordR
         Some(dedup_hash_str(&format!(
             "antigravity-step:{session}:{step_index}"
         ))),
-    )))
+    );
+    record.is_turn_start = std::mem::take(&mut turns.pending);
+    Ok(Some(record))
 }
 
 pub(super) fn parse(path: &Path) -> SessionParseResult<ScannedInput> {
@@ -93,12 +119,13 @@ pub(super) fn parse(path: &Path) -> SessionParseResult<ScannedInput> {
     let mut reader = BufReader::new(file);
     let mut scanned = ScannedInput::default();
     let mut line = Vec::new();
+    let mut turns = TranscriptTurns::default();
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) if line.iter().all(u8::is_ascii_whitespace) => continue,
-            Ok(_) => match parse_step(&line, session) {
+            Ok(_) => match parse_step(&line, session, &mut turns) {
                 Ok(Some(record)) => scanned.messages.push(record),
                 Ok(None) => {}
                 Err(reason) => scanned.rejections.record(reason),
@@ -139,18 +166,31 @@ mod tests {
         untimed["created_at"] = json!(null);
         let mut unnamed = good.clone();
         unnamed["model"] = json!(" ");
-        let non_usage = json!({"type": "USER_INPUT", "source":"USER_EXPLICIT", "input_tokens":80});
-        let lines =
-            [non_usage, negative, overflow, untimed, unnamed, good].map(|row| row.to_string());
+        let mut outside_calendar = good.clone();
+        outside_calendar["created_at"] = json!(i64::MAX.to_string());
+        let zero = json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": 1});
+        let user = json!({"type": "USER_INPUT", "source":"USER_EXPLICIT", "input_tokens":80});
+        let lines = [
+            user,
+            negative,
+            overflow,
+            untimed,
+            unnamed,
+            outside_calendar,
+            zero,
+            good,
+        ]
+        .map(|row| row.to_string());
         std::fs::write(&path, format!("{{bad json\n{}", lines.join("\n"))).unwrap();
         let scanned = parse(&path).unwrap();
-        assert_eq!(scanned.rejections.total(), 5);
+        assert_eq!(scanned.rejections.total(), 6);
         let [record] = scanned.messages.as_slice() else {
             panic!("expected the valid planner response")
         };
         assert_eq!(record.tokens.total(), 15);
         assert_eq!(record.raw_model_id.as_ref(), "gemini-4-neon-medium");
         assert_eq!(record.session_id.as_ref(), "session");
+        assert!(record.is_turn_start);
         assert!(scanned.interrupted.is_none());
     }
 }

@@ -26,6 +26,8 @@
 //!   - `#21`: user-visible model label, for example `Gemini 3.5 Flash (Medium)`
 //! - `trajectory_metadata_blob.data #1 #1`: workspace file URI
 //! - `trajectory_metadata_blob.data #2`: created timestamp
+//! - `steps.metadata #3`: step source (4 for explicit user input, 2 for model).
+//!   Step type 14 identifies user input.
 //! - `steps.metadata` for planner responses (type 15): `#1` is the step time,
 //!   `#9.#11` the response ID, and `#20.#3` the generation index.
 //!
@@ -68,7 +70,7 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
         })?
         .to_string();
     let mut scanned = ScannedInput::default();
-    let mut steps = StepTimes::default();
+    let mut steps = ConversationSteps::default();
     if let Err(error) = steps.read(&conn, &mut scanned.rejections) {
         scanned.interrupted = Some(InputFailure::new(
             "read Antigravity planner steps",
@@ -90,7 +92,8 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
         .query([])
         .map_err(|error| SessionParseError::new("execute Antigravity usage query", error))?;
 
-    let mut seen_response_ids = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    let mut accepted = GenerationIndex::default();
     let mut row_index = 0usize;
     loop {
         let row = match rows.next() {
@@ -114,16 +117,20 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
                 continue;
             }
         };
-        let recorded_time = |id: Option<&str>| steps.lookup(id, idx).or(meta.created);
-        match parse_gen_metadata(&blob, &session_id, recorded_time, &mut seen_response_ids) {
+        let recorded_time = |response| steps.times.lookup(response, idx).or(meta.created);
+        match parse_gen_metadata(&blob, &session_id, recorded_time, &mut seen_keys) {
             Ok(Some(mut message)) => {
-                if let Some(idx) = idx {
-                    message.dedup_key.get_or_insert_with(|| {
-                        crate::records::dedup_hash_str(&format!(
-                            "antigravity-generation:{session_id}:{idx}"
-                        ))
-                    });
+                let response = message.dedup_key;
+                if let (None, Some(idx)) = (response, idx) {
+                    let key = crate::records::dedup_hash_str(&format!(
+                        "antigravity-generation:{session_id}:{idx}"
+                    ));
+                    if !seen_keys.insert(key) {
+                        continue;
+                    }
+                    message.dedup_key = Some(key);
                 }
+                accepted.insert(response, idx, scanned.messages.len());
                 message.set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
                 scanned.messages.push(message);
             }
@@ -138,14 +145,15 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
             }
         }
     }
+    steps.mark_turns(&accepted, &mut scanned.messages);
     Ok(scanned)
 }
 
 fn parse_gen_metadata(
     blob: &[u8],
     session_id: &str,
-    recorded_time: impl FnOnce(Option<&str>) -> Option<i64>,
-    seen_response_ids: &mut HashSet<String>,
+    recorded_time: impl FnOnce(Option<u64>) -> Option<i64>,
+    seen_keys: &mut HashSet<u64>,
 ) -> SessionParseResult<Option<UsageRecord>> {
     let chat_model = message_field(blob, 1).ok_or_else(|| {
         SessionParseError::invalid(
@@ -160,13 +168,10 @@ fn parse_gen_metadata(
             "chat model row is missing usage field 4",
         )
     })?;
-    let response_id = string_field(usage, 11)
+    let dedup_key = string_field(usage, 11)
         .filter(|text| !text.trim().is_empty())
-        .map(str::to_string);
-    if response_id
-        .as_ref()
-        .is_some_and(|response_id| seen_response_ids.contains(response_id))
-    {
+        .map(response_dedup_key);
+    if dedup_key.is_some_and(|key| seen_keys.contains(&key)) {
         return Ok(None);
     }
 
@@ -219,7 +224,8 @@ fn parse_gen_metadata(
         .and_then(|gen| message_field(gen, 4))
         .and_then(proto_timestamp_ms)
         .filter(|ms| *ms > 0)
-        .or_else(|| recorded_time(response_id.as_deref()))
+        .or_else(|| recorded_time(dedup_key))
+        .filter(|ms| jiff::Timestamp::from_millisecond(*ms).is_ok())
         .ok_or_else(|| {
             SessionParseError::invalid(
                 "date Antigravity generation",
@@ -249,11 +255,9 @@ fn parse_gen_metadata(
         .unwrap_or_else(|| raw_model.to_string());
     let provider_id = provider_identity::observed_provider_id("", &model_id);
 
-    if let Some(response_id) = &response_id {
-        seen_response_ids.insert(response_id.clone());
+    if let Some(key) = dedup_key {
+        seen_keys.insert(key);
     }
-
-    let dedup_key = response_id.as_deref().map(response_dedup_key);
 
     let mut record = UsageRecord::new_with_dedup(
         model_id,
@@ -417,13 +421,48 @@ fn chat_model_fields(chat_model: &[u8]) -> ChatModelFields<'_> {
     fields
 }
 
+/// Both tables identify a generation by response ID or by index when the IDs agree.
 #[derive(Default)]
-struct StepTimes {
-    by_response: HashMap<String, i64>,
-    by_index: HashMap<i64, (Option<String>, i64)>,
+struct GenerationIndex<T> {
+    by_response: HashMap<u64, T>,
+    by_index: HashMap<i64, (Option<u64>, T)>,
 }
 
-impl StepTimes {
+impl<T: Copy> GenerationIndex<T> {
+    fn insert(&mut self, response: Option<u64>, index: Option<i64>, value: T) {
+        if let Some(id) = response {
+            self.by_response.insert(id, value);
+        }
+        if let Some(index) = index {
+            self.by_index.insert(index, (response, value));
+        }
+    }
+
+    fn lookup(&self, response: Option<u64>, index: Option<i64>) -> Option<T> {
+        response
+            .and_then(|id| self.by_response.get(&id).copied())
+            .or_else(|| {
+                let (other, value) = self.by_index.get(&index?)?;
+                (response.is_none() || other.is_none() || *other == response).then_some(*value)
+            })
+    }
+}
+
+enum TurnStep {
+    UserInput,
+    ModelReply {
+        response: Option<u64>,
+        index: Option<i64>,
+    },
+}
+
+#[derive(Default)]
+struct ConversationSteps {
+    times: GenerationIndex<i64>,
+    turns: Vec<TurnStep>,
+}
+
+impl ConversationSteps {
     fn read(
         &mut self,
         conn: &Connection,
@@ -433,43 +472,58 @@ impl StepTimes {
             return Ok(());
         }
         let mut query = conn.prepare(
-            "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL ORDER BY idx",
+            "SELECT step_type, metadata FROM steps
+             WHERE step_type IN (14, 15) AND metadata IS NOT NULL ORDER BY idx",
         )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
-            let Ok(blob) = row.get_ref(0)?.as_blob() else {
+            let Ok(blob) = row.get_ref(1)?.as_blob() else {
                 rejections.record(RecordRejectionReason::MalformedRecord);
                 continue;
             };
-            let Some(stamp) = message_field(blob, 1) else {
+            let source = varint_field(blob, 3);
+            if row.get::<_, i64>(0)? == 14 {
+                if source == Some(4) {
+                    self.turns.push(TurnStep::UserInput);
+                }
                 continue;
-            };
-            let Some(time) = proto_timestamp_ms(stamp).filter(|ms| *ms > 0) else {
-                rejections.record(RecordRejectionReason::MalformedRecord);
-                continue;
-            };
-            let id = message_field(blob, 9)
-                .and_then(|usage| string_field(usage, 11))
-                .filter(|id| !id.trim().is_empty());
-            if let Some(id) = id {
-                self.by_response.insert(id.to_owned(), time);
             }
-            if let Some(index) = message_field(blob, 20)
+            let response = message_field(blob, 9)
+                .and_then(|usage| string_field(usage, 11))
+                .filter(|id| !id.trim().is_empty())
+                .map(response_dedup_key);
+            let index = message_field(blob, 20)
                 .and_then(|meta| varint_field(meta, 3))
-                .and_then(|i| i64::try_from(i).ok())
-            {
-                self.by_index.insert(index, (id.map(str::to_owned), time));
+                .and_then(|i| i64::try_from(i).ok());
+            if source == Some(2) {
+                self.turns.push(TurnStep::ModelReply { response, index });
+            }
+            if let Some(stamp) = message_field(blob, 1) {
+                if let Some(time) = proto_timestamp_ms(stamp).filter(|ms| *ms > 0) {
+                    self.times.insert(response, index, time);
+                } else {
+                    rejections.record(RecordRejectionReason::MalformedRecord);
+                }
             }
         }
         Ok(())
     }
 
-    fn lookup(&self, id: Option<&str>, index: Option<i64>) -> Option<i64> {
-        id.and_then(|id| self.by_response.get(id).copied())
-            .or_else(|| {
-                let (step_id, time) = self.by_index.get(&index?)?;
-                (id.is_none() || step_id.is_none() || step_id.as_deref() == id).then_some(*time)
-            })
+    fn mark_turns(&self, accepted: &GenerationIndex<usize>, messages: &mut [UsageRecord]) {
+        let mut pending = false;
+        let mut seen = vec![false; messages.len()];
+        for step in &self.turns {
+            match *step {
+                TurnStep::UserInput => pending = true,
+                TurnStep::ModelReply { response, index } => {
+                    if let Some(pos) = accepted.lookup(response, index) {
+                        if !std::mem::replace(&mut seen[pos], true) {
+                            messages[pos].is_turn_start = std::mem::take(&mut pending);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -686,15 +740,9 @@ mod tests {
         blob: &[u8],
         session_id: &str,
         session_timestamp: i64,
-        seen_response_ids: &mut HashSet<String>,
+        seen_keys: &mut HashSet<u64>,
     ) -> Option<UsageRecord> {
-        super::parse_gen_metadata(
-            blob,
-            session_id,
-            |_| Some(session_timestamp),
-            seen_response_ids,
-        )
-        .unwrap()
+        super::parse_gen_metadata(blob, session_id, |_| Some(session_timestamp), seen_keys).unwrap()
     }
 
     fn enc_varint(field: u64, value: u64) -> Vec<u8> {
@@ -821,6 +869,7 @@ mod tests {
         assert_eq!(message.tokens.reasoning, 40);
         assert_eq!(message.tokens.total(), 16965);
         assert_eq!(message.timestamp, 1_781_502_653_000);
+        assert!(!message.is_turn_start);
         assert_eq!(
             message.workspace_key.as_deref(),
             Some("C:/Users/Frank/obsidian-vault")
@@ -908,14 +957,23 @@ mod tests {
             )
             .unwrap();
         }
+        for (step, source) in [(0, 4), (2, 3), (4, 4), (10, 4)] {
+            conn.execute(
+                "INSERT INTO steps VALUES (?1, 14, ?2)",
+                params![step, enc_varint(3, source)],
+            )
+            .unwrap();
+        }
         for (step, index, id, seconds) in [
-            (1, 55, "matched", 1_800_000_000),
-            (2, 9, "", 1_800_100_000),
-            (3, 11, "other", 1_800_150_000),
-            (5, 14, "later", 1_800_200_000),
+            (1, 9, "", 1_800_100_000),
+            (3, 55, "matched", 1_800_000_000),
+            (5, 11, "other", 1_800_150_000),
+            (6, 55, "matched", 1_800_000_000),
+            (7, 14, "later", 1_800_200_000),
         ] {
             let meta = [
                 enc_len(1, &timestamp_message(seconds, 123000000)),
+                enc_varint(3, 2),
                 enc_len(9, &enc_len(11, id.as_bytes())),
                 enc_len(20, &enc_varint(3, index)),
             ]
@@ -923,10 +981,10 @@ mod tests {
             conn.execute("INSERT INTO steps VALUES (?1, 15, ?2)", params![step, meta])
                 .unwrap();
         }
-        conn.execute("INSERT INTO steps VALUES (4, 15, 'broken')", [])
+        conn.execute("INSERT INTO steps VALUES (8, 15, 'broken')", [])
             .unwrap();
         let invalid_time = enc_len(1, &timestamp_message(1_800_000_000, 1_000_000_000));
-        conn.execute("INSERT INTO steps VALUES (6, 15, ?1)", [invalid_time])
+        conn.execute("INSERT INTO steps VALUES (9, 15, ?1)", [invalid_time])
             .unwrap();
 
         let scanned = super::parse_database(&path).unwrap();
@@ -935,6 +993,8 @@ mod tests {
             times,
             [1_800_000_000_123, 1_800_100_000_123, 1_800_200_000_123]
         );
+        let turns: Vec<_> = scanned.messages.iter().map(|m| m.is_turn_start).collect();
+        assert_eq!(turns, [false, true, true]);
         assert_eq!(scanned.rejections.total(), 3);
         assert!(scanned
             .rejections
