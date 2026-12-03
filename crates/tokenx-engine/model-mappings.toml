@@ -89,3 +89,115 @@ model = "glm-4.7"
 [[rules]]
 pattern = "glm-4.7-sub2api-pro"
 model = "glm-4.7"
+
+[[rules]]
+pattern = "gemini-flash-worker-agy"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "gemini-pro-orchestrator-neon"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "gemini-pro-orchestrator-g1-pro"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "gemini-pro-orchestrator-argon"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "gemini-pro-orchestrator"
+model = "gemini-4-carbon"
+
+[[rules]]
+pattern = "model_placeholder_m669"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "model_placeholder_m537"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "model_placeholder_m668"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "model_placeholder_m681"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "model_placeholder_m667"
+model = "gemini-4-carbon"
+
+[[rules]]
+pattern = "model_placeholder_m532"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "model_placeholder_m533"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "model_placeholder_m534"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "model_placeholder_m535"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "model_placeholder_m525"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "model_placeholder_m526"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "model_placeholder_m527"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "model_placeholder_m528"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "model_placeholder_m427"
+model = "gemini-4-carbon"
+
+[[rules]]
+pattern = "model_placeholder_m437"
+model = "gemini-4-carbon"
+
+[[rules]]
+pattern = "model_placeholder_m438"
+model = "gemini-4-carbon"
+
+[[rules]]
+pattern = "model_placeholder_m417"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "model_placeholder_m418"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "model_placeholder_m419"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "Gemini 4 Hydrogen (Orchestrator)"
+model = "gemini-4-hydrogen"
+
+[[rules]]
+pattern = "Orchestrator (Neon)"
+model = "gemini-4-neon"
+
+[[rules]]
+pattern = "Orchestrator (Argon)"
+model = "gemini-4-argon"
+
+[[rules]]
+pattern = "Orchestrator (Carbon)"
+model = "gemini-4-carbon"

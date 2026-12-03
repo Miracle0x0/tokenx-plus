@@ -26,6 +26,8 @@
 //!   - `#21`: user-visible model label, for example `Gemini 3.5 Flash (Medium)`
 //! - `trajectory_metadata_blob.data #1 #1`: workspace file URI
 //! - `trajectory_metadata_blob.data #2`: created timestamp
+//! - Trajectory fields 5 (parent conversation), 8 (subagent spec) and 17
+//!   (nesting depth) identify children. Spec field 1 is the stable type name.
 //! - `steps.metadata #3`: step source (4 for explicit user input, 2 for model).
 //!   Step type 14 identifies user input.
 //! - `steps.metadata` for planner responses (type 15): `#1` is the step time,
@@ -108,8 +110,8 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
             }
         };
         row_index += 1;
-        let (blob, idx) = match (row.get::<_, Vec<u8>>(0), row.get::<_, Option<i64>>(1)) {
-            (Ok(blob), Ok(idx)) => (blob, idx),
+        let (blob, idx) = match (row.get_ref(0), row.get::<_, Option<i64>>(1)) {
+            (Ok(rusqlite::types::ValueRef::Blob(blob)), Ok(idx)) => (blob, idx),
             _ => {
                 scanned
                     .rejections
@@ -118,7 +120,7 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
             }
         };
         let recorded_time = |response| steps.times.lookup(response, idx).or(meta.created);
-        match parse_gen_metadata(&blob, &session_id, recorded_time, &mut seen_keys) {
+        match parse_gen_metadata(blob, &session_id, recorded_time, &mut seen_keys) {
             Ok(Some(mut message)) => {
                 let response = message.dedup_key;
                 if let (None, Some(idx)) = (response, idx) {
@@ -132,6 +134,9 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
                 }
                 accepted.insert(response, idx, scanned.messages.len());
                 message.set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
+                if let Some(child) = &meta.child {
+                    child.attribute(&mut message);
+                }
                 scanned.messages.push(message);
             }
             Ok(None) => {}
@@ -537,6 +542,7 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 
 #[derive(Default)]
 struct TrajectoryMeta {
+    child: Option<super::ChildSession>,
     created: Option<i64>,
     workspace_key: Option<String>,
     workspace_label: Option<String>,
@@ -546,36 +552,48 @@ fn read_trajectory_meta(conn: &Connection) -> rusqlite::Result<TrajectoryMeta> {
     if !has_table(conn, "trajectory_metadata_blob")? {
         return Ok(TrajectoryMeta::default());
     }
-    let Some(blob) = conn
-        .query_row(
-            "SELECT data FROM trajectory_metadata_blob LIMIT 1",
-            [],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()?
-    else {
-        return Ok(TrajectoryMeta::default());
-    };
-
-    let mut workspace_key = None;
-    let mut workspace_label = None;
-    let timestamp = session_created_ms(&blob).filter(|ms| *ms > 0);
-    if let Some(uri) = message_field(&blob, 1).and_then(|folder| string_field(folder, 1)) {
-        if let Some(path_str) = file_uri_to_path(uri) {
-            workspace_key = normalize_workspace_key(&path_str);
-            workspace_label = workspace_key.as_deref().and_then(workspace_label_from_key);
-        }
-    }
-
-    Ok(TrajectoryMeta {
-        created: timestamp,
-        workspace_key,
-        workspace_label,
-    })
+    conn.query_row(
+        "SELECT data FROM trajectory_metadata_blob LIMIT 1",
+        [],
+        |row| Ok(decode_trajectory_meta(row.get_ref(0)?.as_blob()?)),
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
 }
 
-fn session_created_ms(blob: &[u8]) -> Option<i64> {
-    proto_timestamp_ms(message_field(blob, 2)?)
+fn decode_trajectory_meta(blob: &[u8]) -> TrajectoryMeta {
+    let mut first_workspace = None;
+    let mut meta = TrajectoryMeta::default();
+    let mut reader = ProtoReader::new(blob);
+    while let Some((field, wire)) = reader.next_field() {
+        match (field, wire) {
+            (1, Wire::Len(folder)) if first_workspace.is_none() => first_workspace = Some(folder),
+            (2, Wire::Len(stamp)) => meta.created = proto_timestamp_ms(stamp).filter(|ms| *ms > 0),
+            (5, Wire::Len(parent))
+                if std::str::from_utf8(parent).is_ok_and(|id| !id.trim().is_empty()) =>
+            {
+                meta.child.get_or_insert_with(Default::default);
+            }
+            (8, Wire::Len(spec)) => {
+                meta.child = Some(super::ChildSession::new(string_field(spec, 1)))
+            }
+            (17, Wire::Varint(depth)) if depth > 0 => {
+                meta.child.get_or_insert_with(Default::default);
+            }
+            _ => {}
+        }
+    }
+    if let Some(path) = first_workspace
+        .and_then(|folder| string_field(folder, 1))
+        .and_then(file_uri_to_path)
+    {
+        meta.workspace_key = normalize_workspace_key(&path);
+        meta.workspace_label = meta
+            .workspace_key
+            .as_deref()
+            .and_then(workspace_label_from_key);
+    }
+    meta
 }
 
 fn proto_timestamp_ms(timestamp: &[u8]) -> Option<i64> {
@@ -1172,6 +1190,71 @@ mod tests {
         ] {
             assert_eq!(canonical_antigravity_display_model(display), None);
         }
+    }
+
+    #[test]
+    fn trajectory_child_evidence_does_not_require_a_parent_database_or_a_type_name() {
+        assert!(decode_trajectory_meta(&enc_len(6, b"main")).child.is_none());
+        assert!(decode_trajectory_meta(&enc_len(5, b" ")).child.is_none());
+        for evidence in [enc_len(5, b"parent"), enc_varint(17, 2), enc_len(8, &[])] {
+            let child = decode_trajectory_meta(&evidence).child.unwrap();
+            assert!(child.agent.is_none());
+        }
+    }
+
+    #[test]
+    fn gemini_orchestration_labels_reach_shared_mapping_with_the_raw_observation() {
+        let defaults = crate::ModelMappings::default();
+        let custom = crate::ModelMappings::from_toml(
+            r#"
+            [[rules]]
+            pattern = "Orchestrator (Argon)"
+            model = "custom-argon"
+        "#,
+        )
+        .unwrap();
+        for (backend, display, canonical) in [
+            ("gemini-flash-worker-agy", None, "gemini-4-hydrogen"),
+            (
+                "",
+                Some("Gemini 4 Hydrogen (Orchestrator)"),
+                "gemini-4-hydrogen",
+            ),
+            (
+                "gemini-pro-orchestrator-g1-pro",
+                Some("Orchestrator (Argon)"),
+                "gemini-4-argon",
+            ),
+            ("MODEL_PLACEHOLDER_M667", None, "gemini-4-carbon"),
+        ] {
+            let record = parse_gen_metadata(
+                &gen_metadata_with_model(
+                    b"id",
+                    None,
+                    backend.as_bytes(),
+                    display.map(str::as_bytes),
+                ),
+                "s",
+                1000,
+                &mut HashSet::new(),
+            )
+            .unwrap();
+            assert_eq!(record.raw_model_id.as_ref(), display.unwrap_or(backend));
+            assert_eq!(
+                defaults.canonicalize_observation(&record.raw_model_id, &record.model_id),
+                canonical
+            );
+            if canonical == "gemini-4-argon" {
+                assert_eq!(
+                    custom.canonicalize_observation(&record.raw_model_id, &record.model_id),
+                    "custom-argon"
+                );
+            }
+        }
+        assert_eq!(
+            defaults.canonicalize("MODEL_PLACEHOLDER_M9999"),
+            "model_placeholder_m9999"
+        );
     }
 
     #[test]

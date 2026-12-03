@@ -12,8 +12,10 @@ pub(crate) fn plan_cache_hit(
     unit: PreparedInput,
     input_cache: &input_record_cache::InputRecordShardStore,
 ) -> Result<CacheHitPlan, InputPlanningError> {
-    if matches!(unit.fingerprint_policy, FingerprintPolicy::NoRecordCache)
-        || input_cache.is_disabled()
+    if matches!(
+        unit.fingerprint_policy,
+        FingerprintPolicy::NoRecordCache | FingerprintPolicy::UnresolvedDependency(_)
+    ) || input_cache.is_disabled()
     {
         return Ok(CacheHitPlan::Miss(unit.into_bypass_execution()));
     }
@@ -187,6 +189,11 @@ where
             Ok(scanned) => scanned,
             Err(error) => return ParsedUnit::unavailable(unit, InputFailure::from(&error)),
         };
+        if let FingerprintPolicy::UnresolvedDependency(failure) = &unit.fingerprint_policy {
+            scanned
+                .interrupted
+                .get_or_insert_with(|| (**failure).clone());
+        }
         if scanned.interrupted.is_none() {
             if let Some((input_policy, snapshot)) = validate_snapshot {
                 scanned.interrupted = match input_policy.snapshot() {

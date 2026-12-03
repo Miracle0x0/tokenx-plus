@@ -5402,6 +5402,136 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
 
 #[test]
 #[serial_test::serial]
+fn antigravity_child_sessions_refresh_agent_attribution_without_adding_usage() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let _guard = HomeEnvGuard::set(home.path());
+    std::fs::write(
+        home.path().join("custom-pricing.json"),
+        r#"{"models":{"gemini-4-hydrogen":{"output_cost_per_token":0.5}}}"#,
+    )
+    .unwrap();
+    let root = home.path().join(".gemini/antigravity-cli");
+    let db = root.join("conversations/db-child.db");
+    write_antigravity_turn_fixture(&db);
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute_batch(
+        "DELETE FROM steps WHERE step_type = 14;
+        CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);",
+    )
+    .unwrap();
+    let meta = [
+        encode_proto_len_field(5, b"parent"),
+        encode_proto_len_field(8, &encode_proto_len_field(1, b"research")),
+        encode_proto_varint_field(17, 1),
+    ]
+    .concat();
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+        [meta],
+    )
+    .unwrap();
+    drop(conn);
+
+    let reply = json!({"type":"PLANNER_RESPONSE","source":"MODEL","step_index":1,
+        "created_at":"2026-07-20T03:00:00Z","model":"gemini-flash-worker-agy","output_tokens":5});
+    for session in ["parent", "log-child", "db-child"] {
+        let dir = root
+            .join("brain")
+            .join(session)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut log = String::new();
+        if session == "parent" {
+            log.push_str(r#"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0}"#);
+            log.push('\n');
+        }
+        log.push_str(&reply.to_string());
+        std::fs::write(dir.join("transcript.jsonl"), log).unwrap();
+    }
+    let descriptors = root.join("brain/parent/.system_generated/subagents");
+    std::fs::create_dir_all(&descriptors).unwrap();
+    let sidecar = descriptors.join("log-child.json");
+    let descriptor = |id, kind| {
+        json!({"conversationId":id, "spawnStepIndex":9,
+        "subagentDescriptor":{"typeName":kind, "role":"per-run task label"}})
+        .to_string()
+    };
+
+    let acquire = |expected_type: Option<&str>, clean: bool| {
+        let (engine, sources) = prepare_generation_sources(home.path(), &["antigravity"]);
+        let generation = engine.build(sources).unwrap();
+        assert_eq!(generation.health().complete(), clean);
+        let sessions = generation.sessions();
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(
+            sessions.iter().filter(|s| s.is_main_session).count(),
+            if expected_type.is_some() { 1 } else { 2 }
+        );
+        assert_eq!(sessions.iter().map(|s| s.turn_count).sum::<u64>(), 1);
+        assert_eq!(sessions.iter().map(|s| s.message_count).sum::<u64>(), 5);
+        let query = crate::UsageQuery::full(
+            generation.universe(),
+            GroupBy::Model,
+            jiff::civil::date(2026, 7, 20),
+        );
+        let report = generation.project_usage(&query).unwrap();
+        assert_eq!(report.total_tokens, 67);
+        let hydrogen = report
+            .models
+            .iter()
+            .find(|m| m.model_id.as_ref() == "gemini-4-hydrogen")
+            .unwrap();
+        assert_eq!(hydrogen.tokens.total(), 10);
+        assert_eq!(hydrogen.cost, 5.0);
+        let research = report
+            .agents
+            .iter()
+            .find(|a| a.agent.as_ref() == "research")
+            .unwrap();
+        let expected = if expected_type == Some("research") {
+            (2, 4, 62)
+        } else {
+            (1, 3, 57)
+        };
+        assert_eq!(
+            (
+                research.instance_count,
+                research.message_count,
+                research.tokens.total()
+            ),
+            expected
+        );
+        if let Some(other) = expected_type.filter(|ty| *ty != "research") {
+            assert!(report
+                .agents
+                .iter()
+                .any(|a| a.agent.as_ref() == other && a.instance_count == 1));
+        }
+        generation.source_fingerprint()
+    };
+    let initial = acquire(None, true);
+    std::fs::write(&sidecar, descriptor("log-child", "research")).unwrap();
+    let linked = acquire(Some("research"), true);
+    assert_ne!(initial, linked);
+    assert_eq!(linked, acquire(Some("research"), true));
+    std::fs::write(&sidecar, descriptor("log-child", "reviewer")).unwrap();
+    assert_ne!(linked, acquire(Some("reviewer"), true));
+    let other_parent = root.join("brain/other/.system_generated/subagents");
+    std::fs::create_dir_all(&other_parent).unwrap();
+    let conflict = other_parent.join("log-child.json");
+    std::fs::write(&conflict, descriptor("log-child", "research")).unwrap();
+    acquire(None, false);
+    std::fs::remove_file(conflict).unwrap();
+    acquire(Some("reviewer"), true);
+    std::fs::write(&sidecar, descriptor("wrong-child", "research")).unwrap();
+    acquire(None, false);
+    std::fs::remove_file(sidecar).unwrap();
+    assert_eq!(initial, acquire(None, true));
+}
+
+#[test]
+#[serial_test::serial]
 fn test_local_message_loader_dedups_zed_threads_across_default_and_extra_dbs() {
     let temp_dir = tempfile::TempDir::new().unwrap();
 

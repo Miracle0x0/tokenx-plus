@@ -104,7 +104,37 @@ fn parse_step(
     Ok(Some(record))
 }
 
-pub(super) fn parse(path: &Path) -> SessionParseResult<ScannedInput> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentEntry {
+    conversation_id: String,
+    subagent_descriptor: SubagentDescriptor,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentDescriptor {
+    type_name: Option<String>,
+}
+
+fn read_child_session(session: &str, path: &Path) -> Result<super::ChildSession, InputFailure> {
+    let file = File::open(path)
+        .map_err(|e| InputFailure::new("open Antigravity subagent descriptor", e.to_string()))?;
+    let entry: SubagentEntry = serde_json::from_reader(BufReader::new(file)).map_err(|error| {
+        InputFailure::new("read Antigravity subagent descriptor", error.to_string())
+    })?;
+    if entry.conversation_id != session {
+        return Err(InputFailure::new(
+            "identify Antigravity subagent",
+            "descriptor conversationId differs from the child session",
+        ));
+    }
+    Ok(super::ChildSession::new(
+        entry.subagent_descriptor.type_name.as_deref(),
+    ))
+}
+
+pub(super) fn parse(path: &Path, descriptor: Option<&Path>) -> SessionParseResult<ScannedInput> {
     let session = session_name(path)
         .and_then(OsStr::to_str)
         .filter(|id| !id.trim().is_empty())
@@ -118,6 +148,16 @@ pub(super) fn parse(path: &Path) -> SessionParseResult<ScannedInput> {
         .map_err(|err| SessionParseError::new("open Antigravity transcript", err))?;
     let mut reader = BufReader::new(file);
     let mut scanned = ScannedInput::default();
+    let child = match descriptor
+        .map(|path| read_child_session(session, path))
+        .transpose()
+    {
+        Ok(child) => child,
+        Err(failure) => {
+            scanned.interrupted = Some(failure);
+            None
+        }
+    };
     let mut line = Vec::new();
     let mut turns = TranscriptTurns::default();
     loop {
@@ -126,7 +166,12 @@ pub(super) fn parse(path: &Path) -> SessionParseResult<ScannedInput> {
             Ok(0) => break,
             Ok(_) if line.iter().all(u8::is_ascii_whitespace) => continue,
             Ok(_) => match parse_step(&line, session, &mut turns) {
-                Ok(Some(record)) => scanned.messages.push(record),
+                Ok(Some(mut record)) => {
+                    if let Some(child) = &child {
+                        child.attribute(&mut record);
+                    }
+                    scanned.messages.push(record);
+                }
                 Ok(None) => {}
                 Err(reason) => scanned.rejections.record(reason),
             },
@@ -182,7 +227,7 @@ mod tests {
         ]
         .map(|row| row.to_string());
         std::fs::write(&path, format!("{{bad json\n{}", lines.join("\n"))).unwrap();
-        let scanned = parse(&path).unwrap();
+        let scanned = parse(&path, None).unwrap();
         assert_eq!(scanned.rejections.total(), 6);
         let [record] = scanned.messages.as_slice() else {
             panic!("expected the valid planner response")

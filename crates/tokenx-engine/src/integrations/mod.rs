@@ -401,6 +401,11 @@ impl DiscoveredInput {
                 );
                 input_record_cache::hash_inventory_path(hasher, dependency_path);
             }
+            FingerprintPolicy::UnresolvedDependency(failure) => {
+                input_record_cache::hash_inventory_bytes(hasher, b"unresolved-dependency");
+                input_record_cache::hash_inventory_bytes(hasher, failure.operation.as_bytes());
+                input_record_cache::hash_inventory_bytes(hasher, failure.message.as_bytes());
+            }
             FingerprintPolicy::NoRecordCache => {
                 input_record_cache::hash_inventory_bytes(hasher, b"no-record-cache");
             }
@@ -409,7 +414,9 @@ impl DiscoveredInput {
 
     pub(crate) fn input_policy(&self) -> input_record_cache::InputPolicy {
         match &self.fingerprint_policy {
-            FingerprintPolicy::PlainFile | FingerprintPolicy::NoRecordCache => {
+            FingerprintPolicy::PlainFile
+            | FingerprintPolicy::NoRecordCache
+            | FingerprintPolicy::UnresolvedDependency(_) => {
                 input_record_cache::InputPolicy::plain(&self.path)
             }
             FingerprintPolicy::SqliteWithWal => {
@@ -664,6 +671,8 @@ pub(crate) enum FingerprintPolicy {
         dependency_path: PathBuf,
         related_failure_policy: input_record_cache::RelatedInputFailurePolicy,
     },
+    /// Discovery could not establish optional attribution. Keep primary records and expose the failure.
+    UnresolvedDependency(Arc<crate::input_health::InputFailure>),
     NoRecordCache,
 }
 

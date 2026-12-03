@@ -42,12 +42,12 @@ impl ScanDirectoryError {
 pub fn scan_directory<FileMatches, ShouldDescend>(
     root: impl AsRef<Path>,
     file_matches: FileMatches,
-    should_descend: ShouldDescend,
+    mut should_descend: ShouldDescend,
     cancellation: &crate::engine::AcquisitionCancellation,
 ) -> Result<Vec<PathBuf>, ScanDirectoryError>
 where
     FileMatches: Fn(&Path) -> bool + Sync,
-    ShouldDescend: Fn(&Path, usize) -> bool + Sync,
+    ShouldDescend: FnMut(&Path, usize) -> bool,
 {
     let root = root.as_ref();
     cancellation.check(crate::engine::AcquisitionPhase::Discovery)?;

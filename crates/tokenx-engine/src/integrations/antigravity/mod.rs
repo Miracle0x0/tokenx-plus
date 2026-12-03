@@ -1,12 +1,15 @@
 pub(crate) mod decode;
 mod transcript;
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::input_record_cache::DecoderId;
+use crate::input_health::InputFailure;
+use crate::input_record_cache::{DecoderId, RelatedInputFailurePolicy};
 use crate::integrations::cache as pipeline_cache;
 use crate::integrations::discover as source_discovery;
 use crate::integrations::source_matchers::database;
@@ -19,6 +22,35 @@ use crate::integrations::{
 fn is_transcript(path: &Path) -> bool {
     path.ends_with(".system_generated/logs/transcript.jsonl")
         || path.ends_with(".system_generated/logs/transcript_full.jsonl")
+}
+
+fn is_subagent_descriptor(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "json")
+        && path
+            .parent()
+            .is_some_and(|dir| dir.ends_with(".system_generated/subagents"))
+}
+
+#[derive(Default)]
+struct ChildSession {
+    agent: Option<Arc<str>>,
+}
+
+impl ChildSession {
+    fn new(type_name: Option<&str>) -> Self {
+        Self {
+            agent: type_name
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(crate::records::intern::intern),
+        }
+    }
+
+    fn attribute(&self, record: &mut crate::records::UsageRecord) {
+        record.is_main_session = false;
+        record.agent.clone_from(&self.agent);
+        record.agent_instance = Some(Arc::clone(&record.session_id));
+    }
 }
 
 fn descend_brain(path: &Path, depth: usize) -> bool {
@@ -45,18 +77,36 @@ impl IntegrationDriver for Driver {
             roots.iter().map(|root| root.join("conversations")),
             SourceMatcher::new(database),
         )?;
-        let mut transcripts = source_discovery::scan_roots(
-            ctx,
-            roots.iter().map(|root| root.join("brain")),
-            SourceMatcher::with_directory_filter(is_transcript, descend_brain),
-        )?;
+        let mut transcripts = Vec::new();
+        let mut descriptor_dirs = Vec::new();
+        for root in roots.iter().map(|root| root.join("brain")) {
+            transcripts.extend(
+                crate::scanner::scan_directory(
+                    &root,
+                    is_transcript,
+                    |dir, depth| {
+                        if depth == 3 && dir.ends_with("subagents") {
+                            descriptor_dirs.push(dir.to_owned());
+                        }
+                        descend_brain(dir, depth)
+                    },
+                    &ctx.cancellation,
+                )
+                .map_err(|error| source_discovery::discovery_walk_error(&root, error))?,
+            );
+        }
+        let mut descriptors = Vec::new();
         for path in source_discovery::scan_roots(
             ctx,
             source_discovery::extra_roots_for_client(client, ctx)?,
-            SourceMatcher::new(|path| database(path) || is_transcript(path)),
+            SourceMatcher::new(|path| {
+                database(path) || is_transcript(path) || is_subagent_descriptor(path)
+            }),
         )? {
             if database(&path) {
                 databases.push(path);
+            } else if is_subagent_descriptor(&path) {
+                descriptors.push(path);
             } else {
                 transcripts.push(path);
             }
@@ -84,12 +134,16 @@ impl IntegrationDriver for Driver {
                 && (path.ends_with("transcript_full.jsonl")
                     || !path.parent().is_some_and(|dir| full_logs.contains(dir)))
         });
-        units.extend(source_discovery::input_units_from_paths(
+        let mut log_units = source_discovery::input_units_from_paths(
             client,
             transcripts,
             FingerprintPolicy::PlainFile,
             DecoderKind::plain(DecoderId::AntigravityTranscript),
-        )?);
+        )?;
+        if !log_units.is_empty() {
+            attach_descriptors(&mut log_units, descriptors, descriptor_dirs, ctx)?;
+        }
+        units.extend(log_units);
         Ok(units)
     }
 
@@ -106,7 +160,17 @@ impl IntegrationDriver for Driver {
                 }
                 DecoderKind::Plain {
                     decoder_id: DecoderId::AntigravityTranscript,
-                } => pipeline_cache::load_or_scan_unit_with(unit, ctx, transcript::parse),
+                } => {
+                    let descriptor = match &unit.fingerprint_policy {
+                        FingerprintPolicy::PrimaryWithDependency {
+                            dependency_path, ..
+                        } => Some(dependency_path.clone()),
+                        _ => None,
+                    };
+                    pipeline_cache::load_or_scan_unit_with(unit, ctx, |path| {
+                        transcript::parse(path, descriptor.as_deref())
+                    })
+                }
                 _ => unreachable!("unexpected Antigravity decoder"),
             })
             .collect()
@@ -141,6 +205,86 @@ impl IntegrationDriver for Driver {
             fold_antigravity_units(parsed, ctx, sink, &mut seen)?;
         }
         Ok(())
+    }
+}
+
+// Match within one native or imported history root. Only transcript-only
+// sessions need the parent descriptor; database-backed sessions never open it.
+fn attach_descriptors(
+    logs: &mut [DiscoveredInput],
+    files: Vec<PathBuf>,
+    mut dirs: Vec<PathBuf>,
+    ctx: &DiscoveryContext<'_>,
+) -> Result<(), InputDiscoveryError> {
+    let mut roots: HashMap<&Path, HashMap<&OsStr, &mut FingerprintPolicy>> = HashMap::new();
+    for log in logs {
+        if let (Some(root), Some(id)) = (
+            log.path.ancestors().nth(4),
+            transcript::session_name(&log.path),
+        ) {
+            roots
+                .entry(root)
+                .or_default()
+                .insert(id, &mut log.fingerprint_policy);
+        }
+    }
+    for path in files {
+        if let Some(children) = path.ancestors().nth(4).and_then(|root| roots.get_mut(root)) {
+            attach_descriptor(children, path);
+        }
+    }
+    dirs.sort_unstable();
+    dirs.dedup();
+    for dir in dirs {
+        let Some(children) = dir.ancestors().nth(3).and_then(|root| roots.get_mut(root)) else {
+            continue;
+        };
+        let listing = source_discovery::scan_roots(
+            ctx,
+            [dir],
+            SourceMatcher::with_directory_filter(is_subagent_descriptor, |_, depth| depth == 0),
+        );
+        match listing {
+            Ok(paths) => {
+                for path in paths {
+                    attach_descriptor(children, path);
+                }
+            }
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                let failure = Arc::new(InputFailure::new(
+                    "discover Antigravity subagent descriptors",
+                    error.to_string(),
+                ));
+                for policy in children.values_mut() {
+                    **policy = FingerprintPolicy::UnresolvedDependency(Arc::clone(&failure));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn attach_descriptor(children: &mut HashMap<&OsStr, &mut FingerprintPolicy>, path: PathBuf) {
+    let Some(policy) = path.file_stem().and_then(|id| children.get_mut(id)) else {
+        return;
+    };
+    match policy {
+        FingerprintPolicy::PlainFile => {
+            **policy = FingerprintPolicy::PrimaryWithDependency {
+                dependency_path: path,
+                related_failure_policy: RelatedInputFailurePolicy::PreservePrimary,
+            }
+        }
+        FingerprintPolicy::PrimaryWithDependency {
+            dependency_path, ..
+        } if dependency_path != &path => {
+            **policy = FingerprintPolicy::UnresolvedDependency(Arc::new(InputFailure::new(
+                "identify Antigravity subagent",
+                "multiple parents name the same child conversation",
+            )));
+        }
+        _ => {}
     }
 }
 

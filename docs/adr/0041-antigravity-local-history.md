@@ -39,6 +39,17 @@ and `output_tokens`. Logged output already includes thinking. Only the
 database gives a separate reasoning count. Prompt history, chunk copies and
 RPC-derived exports supply no additional usage.
 
+A child keeps its own conversation ID for session totals and agent instances.
+In trajectory metadata, a parent conversation ID (field 5), a subagent spec
+(field 8), or positive nesting depth (field 17) identifies a child. The spec's
+field 1 supplies the stable agent type. Root conversation ID alone also occurs
+on main sessions. For transcript-only history, match the child to
+`<parent>/.system_generated/subagents/<child>.json` within the same history
+root. Its `conversationId` must match the child and `subagentDescriptor.typeName`
+supplies the type. This file contributes attribution only. Missing metadata
+leaves usage available. Unreadable, conflicting or mismatched descriptors
+preserve usage and produce a Data Health diagnostic.
+
 Count the first accepted model reply after an explicit user input as one human
 turn. Replay database steps in `steps.idx` order, matching model replies to
 accepted generations by response ID or compatible generation index. Step type
@@ -51,6 +62,8 @@ continue to supply their recorded usage.
 
 Preserve the observed model label in input shards. The shared model mapping
 boundary removes terminal Gemini effort qualifiers for default grouping and
-pricing, including on observations from other clients. Explicit user rules
-still see the original spelling. Generation cache schema 22 retires aggregates
-that predate human-turn accounting.
+pricing, including on observations from other clients. Bundled exact mappings
+resolve verified Gemini 4 worker, orchestrator, display and placeholder aliases to
+Hydrogen, Neon, Argon or Carbon. Explicit user rules still see the original
+spelling. Generation cache schema 23 retires aggregates that predate child
+session and agent attribution.

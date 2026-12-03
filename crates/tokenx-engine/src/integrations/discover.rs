@@ -70,7 +70,10 @@ where
     Ok(paths)
 }
 
-fn discovery_walk_error(root: &Path, source: scanner::ScanDirectoryError) -> InputDiscoveryError {
+pub(crate) fn discovery_walk_error(
+    root: &Path,
+    source: scanner::ScanDirectoryError,
+) -> InputDiscoveryError {
     if source.is_cancelled() {
         InputDiscoveryError::cancelled(root, "walk directory", source)
     } else {
@@ -159,8 +162,8 @@ fn input_unit_for_policy(
     match fingerprint_policy {
         FingerprintPolicy::PlainFile => DiscoveredInput::plain_file(path, decoder),
         FingerprintPolicy::SqliteWithWal => DiscoveredInput::sqlite_with_wal(path, decoder),
-        FingerprintPolicy::HermesWithLogs { .. } => {
-            let mut unit = DiscoveredInput::sqlite_with_wal(path, decoder);
+        FingerprintPolicy::HermesWithLogs { .. } | FingerprintPolicy::UnresolvedDependency(_) => {
+            let mut unit = DiscoveredInput::plain_file(path, decoder);
             unit.fingerprint_policy = fingerprint_policy.clone();
             unit
         }
