@@ -67,23 +67,6 @@ fn add_record_tokens(
     Ok(())
 }
 
-fn check_record_tokens(
-    existing: Option<&UsageTokenBreakdown>,
-    src: &crate::TokenBreakdown,
-) -> Result<(), UsageAggregationError> {
-    let mut staged = existing.cloned().unwrap_or_default();
-    add_record_tokens(&mut staged, src)
-}
-
-fn check_aggregation_cost(
-    existing: Option<f64>,
-    addition: f64,
-    field: &'static str,
-) -> Result<(), UsageAggregationError> {
-    let mut staged = existing.unwrap_or_default();
-    add_aggregation_cost(&mut staged, addition, field)
-}
-
 fn record_count_u32(value: i32, field: &'static str) -> Result<u32, UsageAggregationError> {
     u32::try_from(value.max(0)).map_err(|_| UsageAggregationError::new(field))
 }
@@ -112,7 +95,7 @@ pub(crate) struct UsageIndexBuilder {
     projection_totals: ProjectionTotals,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ProjectionTotals {
     tokens: UsageTokenBreakdown,
     cost: f64,
@@ -608,159 +591,119 @@ impl UsageIndexBuilder {
         Self::default()
     }
 
-    pub(crate) fn check_push_local(
-        &self,
-        msg: &AttributedUsageRecord,
-        local_date: Option<Date>,
-        local_hour: Option<DateTime>,
-    ) -> Result<(), UsageAggregationError> {
-        self.next_sequence
+    pub(crate) fn prepare_push<'a>(
+        &'a mut self,
+        msg: &'a AttributedUsageRecord,
+        calendar_fields: Option<(Date, DateTime)>,
+    ) -> Result<UsageUpdate<'a>, UsageAggregationError> {
+        let next_sequence = self
+            .next_sequence
             .checked_add(1)
             .ok_or_else(|| UsageAggregationError::new("usage indexing sequence"))?;
-
         let msg_cost = normalized_cost(msg.cost)?;
-        let client = msg.client;
         let message_count = record_count_u32(msg.message_count, "record message count")?;
-        let model_key = FineModelKey::from_message(msg);
         let contribution = msg
             .tokens
             .checked_total()
             .ok_or_else(|| UsageAggregationError::new("record token total"))?
             .max(0) as u64;
 
-        check_record_tokens(Some(&self.projection_totals.tokens), &msg.tokens)
+        // Each bucket receives a subsequence of the same nonnegative additions
+        // in arrival order. Global totals therefore bound its tokens and cost,
+        // and timeline counts bound every daily and hourly count. Avoid probing
+        // the same maps twice while keeping checked arithmetic on commit.
+        let mut totals = self.projection_totals.clone();
+        add_record_tokens(&mut totals.tokens, &msg.tokens)
             .map_err(|_| UsageAggregationError::new("global token totals"))?;
-        check_aggregation_cost(Some(self.projection_totals.cost), msg_cost, "global cost")?;
-        if local_date.is_some() {
-            self.projection_totals
+        add_aggregation_cost(&mut totals.cost, msg_cost, "global cost")?;
+        if calendar_fields.is_some() {
+            totals.timeline_message_count = totals
                 .timeline_message_count
                 .checked_add(message_count)
                 .ok_or_else(|| UsageAggregationError::new("global timeline message count"))?;
-            self.projection_totals
+            totals.timeline_turn_count = totals
                 .timeline_turn_count
                 .checked_add(u32::from(msg.is_turn_start))
                 .ok_or_else(|| UsageAggregationError::new("global timeline turn count"))?;
         }
 
-        let totals = self.index.usage_totals_by_client.get(&client);
-        check_record_tokens(totals.map(|bucket| &bucket.tokens), &msg.tokens)?;
-        check_aggregation_cost(totals.map(|bucket| bucket.cost), msg_cost, "usage cost")?;
-
-        let model = self.index.model_map.get(&model_key);
-        check_record_tokens(model.map(|bucket| &bucket.tokens), &msg.tokens)?;
-        check_aggregation_cost(model.map(|bucket| bucket.cost), msg_cost, "model cost")?;
-        model
-            .map_or(0, |bucket| bucket.contribution_tokens)
-            .checked_add(contribution)
-            .ok_or_else(|| UsageAggregationError::new("client token contribution"))?;
-
-        if let Some(agent) = msg.agent.as_ref() {
-            let agent_key = AgentKey {
-                client,
+        // Agents also receive records without calendar fields.
+        let agent = if let Some(agent) = &msg.agent {
+            let key = AgentKey {
+                client: msg.client,
                 agent: Arc::clone(agent),
             };
-            let agent = self.index.agent_map.get(&agent_key);
-            check_record_tokens(agent.map(|bucket| &bucket.tokens), &msg.tokens)?;
-            check_aggregation_cost(agent.map(|bucket| bucket.cost), msg_cost, "agent cost")?;
-            agent
+            let count = self
+                .index
+                .agent_map
+                .get(&key)
                 .map_or(0, |bucket| bucket.message_count)
                 .checked_add(message_count)
                 .ok_or_else(|| UsageAggregationError::new("agent message count"))?;
-        }
-
-        if let Some(date) = local_date {
-            let daily_client = self
-                .index
-                .daily_map
-                .get(&date)
-                .and_then(|day| day.clients.get(&client));
-            check_record_tokens(daily_client.map(|bucket| &bucket.tokens), &msg.tokens)?;
-            check_aggregation_cost(
-                daily_client.map(|bucket| bucket.cost),
-                msg_cost,
-                "daily cost",
-            )?;
-            daily_client
-                .map_or(0, |bucket| bucket.message_count)
-                .checked_add(message_count)
-                .ok_or_else(|| UsageAggregationError::new("daily message count"))?;
-            daily_client
-                .map_or(0, |bucket| bucket.turn_count)
-                .checked_add(u32::from(msg.is_turn_start))
-                .ok_or_else(|| UsageAggregationError::new("daily turn count"))?;
-
-            let daily_model = daily_client.and_then(|bucket| bucket.models.get(&model_key));
-            check_record_tokens(daily_model.map(|bucket| &bucket.tokens), &msg.tokens)?;
-            check_aggregation_cost(
-                daily_model.map(|bucket| bucket.cost),
-                msg_cost,
-                "daily model cost",
-            )?;
-            daily_model
-                .map_or(0, |bucket| bucket.messages)
-                .checked_add(msg.message_count.max(0) as u64)
-                .ok_or_else(|| UsageAggregationError::new("daily model message count"))?;
-        }
-
-        if let Some(hour) = local_hour {
-            let hourly_client = self
-                .index
-                .hourly_map
-                .get(&hour)
-                .and_then(|bucket| bucket.clients.get(&client));
-            check_record_tokens(hourly_client.map(|bucket| &bucket.tokens), &msg.tokens)?;
-            check_aggregation_cost(
-                hourly_client.map(|bucket| bucket.cost),
-                msg_cost,
-                "hourly cost",
-            )?;
-            hourly_client
-                .map_or(0, |bucket| bucket.message_count)
-                .checked_add(message_count)
-                .ok_or_else(|| UsageAggregationError::new("hourly message count"))?;
-            hourly_client
-                .map_or(0, |bucket| bucket.turn_count)
-                .checked_add(u32::from(msg.is_turn_start))
-                .ok_or_else(|| UsageAggregationError::new("hourly turn count"))?;
-
-            let hourly_model_key = FineHourlyModelKey::from_message(msg);
-            let hourly_model =
-                hourly_client.and_then(|bucket| bucket.models.get(&hourly_model_key));
-            check_record_tokens(hourly_model.map(|bucket| &bucket.tokens), &msg.tokens)?;
-            check_aggregation_cost(
-                hourly_model.map(|bucket| bucket.cost),
-                msg_cost,
-                "hourly model cost",
-            )?;
-        }
-
-        Ok(())
+            Some((key, count))
+        } else {
+            None
+        };
+        Ok(UsageUpdate {
+            builder: self,
+            msg,
+            calendar_fields,
+            totals,
+            next_sequence,
+            msg_cost,
+            message_count,
+            contribution,
+            agent,
+        })
     }
 
-    pub(crate) fn push_local(
+    #[cfg(test)]
+    pub(crate) fn push(
         &mut self,
         msg: &AttributedUsageRecord,
-        local_date: Option<Date>,
-        local_hour: Option<DateTime>,
     ) -> Result<(), UsageAggregationError> {
-        let sequence = self.next_sequence;
-        self.next_sequence = self
-            .next_sequence
-            .checked_add(1)
-            .ok_or_else(|| UsageAggregationError::new("usage indexing sequence"))?;
+        self.prepare_push(msg, test_calendar_fields(msg.timestamp))?
+            .commit()
+    }
 
-        let msg_cost = normalized_cost(msg.cost)?;
-        let client = msg.client;
-        let message_count = record_count_u32(msg.message_count, "record message count")?;
-
+    pub(crate) fn finish(mut self) -> FrozenUsageIndex {
+        self.index.shrink_to_fit();
         self.index
+    }
+}
+
+/// The builder stays exclusively borrowed while session arithmetic is checked.
+/// Dropping the update leaves all usage buckets untouched.
+pub(crate) struct UsageUpdate<'a> {
+    builder: &'a mut UsageIndexBuilder,
+    msg: &'a AttributedUsageRecord,
+    calendar_fields: Option<(Date, DateTime)>,
+    totals: ProjectionTotals,
+    next_sequence: usize,
+    msg_cost: f64,
+    message_count: u32,
+    contribution: u64,
+    agent: Option<(AgentKey, u32)>,
+}
+
+impl UsageUpdate<'_> {
+    pub(crate) fn commit(self) -> Result<(), UsageAggregationError> {
+        let msg = self.msg;
+        let client = msg.client;
+        let sequence = self.builder.next_sequence;
+        let msg_cost = self.msg_cost;
+        let message_count = self.message_count;
+        let contribution = self.contribution;
+        let (local_date, local_hour) = self.calendar_fields.unzip();
+        let index = &mut self.builder.index;
+
+        index
             .usage_totals_by_client
             .entry(client)
             .or_default()
             .push(msg, msg_cost)?;
 
-        let model_entry = self
-            .index
+        let model_entry = index
             .model_map
             .entry(FineModelKey::from_message(msg))
             .or_insert_with(|| FineModelBucket {
@@ -775,37 +718,22 @@ impl UsageIndexBuilder {
         add_record_tokens(&mut model_entry.tokens, &msg.tokens)?;
         add_aggregation_cost(&mut model_entry.cost, msg_cost, "model cost")?;
         model_entry.cost_provenance.include(msg);
-        let contribution = msg
-            .tokens
-            .checked_total()
-            .ok_or_else(|| UsageAggregationError::new("record token total"))?
-            .max(0) as u64;
         model_entry.contribution_tokens = model_entry
             .contribution_tokens
             .checked_add(contribution)
             .ok_or_else(|| UsageAggregationError::new("client token contribution"))?;
-        if let Some(agent) = msg.agent.as_ref() {
-            let agent_entry = self
-                .index
-                .agent_map
-                .entry(AgentKey {
-                    client,
-                    agent: Arc::clone(agent),
-                })
-                .or_insert_with(|| AgentBucket {
-                    cost_provenance: Default::default(),
-                    instances: IdentitySet::default(),
-                    tokens: UsageTokenBreakdown::default(),
-                    cost: 0.0,
-                    message_count: 0,
-                });
+        if let Some((key, count)) = self.agent {
+            let agent_entry = index.agent_map.entry(key).or_insert_with(|| AgentBucket {
+                cost_provenance: Default::default(),
+                instances: IdentitySet::default(),
+                tokens: UsageTokenBreakdown::default(),
+                cost: 0.0,
+                message_count: 0,
+            });
             add_record_tokens(&mut agent_entry.tokens, &msg.tokens)?;
             add_aggregation_cost(&mut agent_entry.cost, msg_cost, "agent cost")?;
             agent_entry.cost_provenance.include(msg);
-            agent_entry.message_count = agent_entry
-                .message_count
-                .checked_add(message_count)
-                .ok_or_else(|| UsageAggregationError::new("agent message count"))?;
+            agent_entry.message_count = count;
             let instance_key = msg.agent_instance.as_ref().map_or_else(
                 || AgentInstanceKey::Derived {
                     client,
@@ -817,14 +745,10 @@ impl UsageIndexBuilder {
         }
 
         if let Some(date) = local_date {
-            let daily_entry = self
-                .index
-                .daily_map
-                .entry(date)
-                .or_insert_with(|| DailyBucket {
-                    date,
-                    clients: HashMap::new(),
-                });
+            let daily_entry = index.daily_map.entry(date).or_insert_with(|| DailyBucket {
+                date,
+                clients: HashMap::new(),
+            });
 
             let client_entry =
                 daily_entry
@@ -866,19 +790,18 @@ impl UsageIndexBuilder {
             add_aggregation_cost(&mut model_info.cost, msg_cost, "daily model cost")?;
             model_info.messages = model_info
                 .messages
-                .checked_add(msg.message_count.max(0) as u64)
+                .checked_add(u64::from(message_count))
                 .ok_or_else(|| UsageAggregationError::new("daily model message count"))?;
         }
 
         if let Some(bucket) = local_hour {
-            let hourly_entry =
-                self.index
-                    .hourly_map
-                    .entry(bucket)
-                    .or_insert_with(|| HourlyBucket {
-                        datetime: bucket,
-                        clients: HashMap::new(),
-                    });
+            let hourly_entry = index
+                .hourly_map
+                .entry(bucket)
+                .or_insert_with(|| HourlyBucket {
+                    datetime: bucket,
+                    clients: HashMap::new(),
+                });
             let client_entry =
                 hourly_entry
                     .clients
@@ -914,37 +837,9 @@ impl UsageIndexBuilder {
             add_aggregation_cost(&mut hmodel.cost, msg_cost, "hourly model cost")?;
         }
 
-        add_record_tokens(&mut self.projection_totals.tokens, &msg.tokens)
-            .map_err(|_| UsageAggregationError::new("global token totals"))?;
-        add_aggregation_cost(&mut self.projection_totals.cost, msg_cost, "global cost")?;
-        if local_date.is_some() {
-            self.projection_totals.timeline_message_count = self
-                .projection_totals
-                .timeline_message_count
-                .checked_add(message_count)
-                .ok_or_else(|| UsageAggregationError::new("global timeline message count"))?;
-            self.projection_totals.timeline_turn_count = self
-                .projection_totals
-                .timeline_turn_count
-                .checked_add(u32::from(msg.is_turn_start))
-                .ok_or_else(|| UsageAggregationError::new("global timeline turn count"))?;
-        }
+        self.builder.next_sequence = self.next_sequence;
+        self.builder.projection_totals = self.totals;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push(
-        &mut self,
-        msg: &AttributedUsageRecord,
-    ) -> Result<(), UsageAggregationError> {
-        let (local_date, local_hour) = test_calendar_fields(msg.timestamp).unzip();
-        self.check_push_local(msg, local_date, local_hour)?;
-        self.push_local(msg, local_date, local_hour)
-    }
-
-    pub(crate) fn finish(mut self) -> FrozenUsageIndex {
-        self.index.shrink_to_fit();
-        self.index
     }
 }
 

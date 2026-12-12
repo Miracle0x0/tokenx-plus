@@ -49,22 +49,16 @@ impl GenerationAccumulator {
         {
             return RecordAggregationOutcome::Filtered;
         }
-        let (local_date, local_hour) = calendar_fields.unzip();
-        if let Err(error) = self
-            .usage
-            .check_push_local(msg, local_date, local_hour)
-            .and_then(|()| self.sessions.check_push(msg))
-        {
+        let update = match self.usage.prepare_push(msg, calendar_fields) {
+            Ok(update) => update,
+            Err(error) => return RecordAggregationOutcome::Rejected(error),
+        };
+        if let Err(error) = self.sessions.push(msg) {
             return RecordAggregationOutcome::Rejected(error);
         }
-        if let Err(error) = self
-            .usage
-            .push_local(msg, local_date, local_hour)
-            .and_then(|()| self.sessions.push(msg))
-        {
-            // A commit failure after the side-effect-free checks above means
-            // the checked and commit paths disagree. Treat that as an
-            // internal invariant failure, not as third-party data damage.
+        if let Err(error) = update.commit() {
+            // A bucket exceeding the checked global totals is an invariant
+            // failure. Never publish either index in that case.
             self.error = Some(error);
             return RecordAggregationOutcome::Failed;
         }
@@ -310,6 +304,63 @@ mod tests {
         assert_eq!(projection.models.len(), 1);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].message_count, 1);
+    }
+
+    #[test]
+    fn undated_agent_messages_can_overflow_before_the_timeline() {
+        let mut accumulator = GenerationAccumulator::new(
+            DateRange::none(),
+            CalendarContext::explicit("UTC").unwrap(),
+        );
+        let record = |session, timestamp, count| {
+            let mut msg = AttributedUsageRecord::new_with_agent(
+                ClientId::Codex,
+                "model",
+                "openai",
+                session,
+                timestamp,
+                TokenBreakdown {
+                    input: 1,
+                    ..Default::default()
+                },
+                1.0,
+                Some("agent".into()),
+            );
+            msg.message_count = count;
+            msg
+        };
+        // An undated record contributes to the agent but no timeline bucket.
+        for timestamp in [0, 1] {
+            assert!(matches!(
+                accumulator.push(&record("kept", timestamp, i32::MAX)),
+                RecordAggregationOutcome::Retained
+            ));
+        }
+        assert!(matches!(
+            accumulator.push(&record("rejected", 86_400_000, 2)),
+            RecordAggregationOutcome::Rejected(ref error) if error.field() == "agent message count"
+        ));
+        assert!(matches!(
+            accumulator.push(&record("kept", 2, 1)),
+            RecordAggregationOutcome::Retained
+        ));
+
+        let (index, sessions) = accumulator.into_generation_parts().unwrap();
+        let usage = index
+            .project_usage(
+                &crate::GroupBy::Model,
+                jiff::civil::Date::new(1970, 1, 1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(usage.total_tokens, 3);
+        assert_eq!(usage.agents[0].message_count, u32::MAX);
+        assert_eq!(usage.agents[0].instance_count, 1);
+        assert_eq!(usage.daily.len(), 1);
+        assert_eq!(usage.daily[0].message_count, i32::MAX as u32 + 1);
+        assert_eq!(usage.hourly.len(), 1);
+        assert_eq!(usage.hourly[0].tokens.total(), 2);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].message_count, u64::from(u32::MAX));
     }
 
     #[test]

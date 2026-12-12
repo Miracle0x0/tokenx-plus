@@ -5,7 +5,7 @@
 //! `Vec<AttributedUsageRecord>` just to populate the Sessions tab.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{hash_map::Entry, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -129,40 +129,17 @@ impl SessionUsageBuilder {
         Self::default()
     }
 
-    pub(crate) fn check_push(
-        &self,
-        message: &AttributedUsageRecord,
-    ) -> Result<(), UsageAggregationError> {
-        let key = (message.client, Arc::clone(&message.session_id));
-        let existing = self.sessions.get(&key);
-        let mut tokens = existing
-            .map(|bucket| bucket.tokens.clone())
-            .unwrap_or_default();
-        tokens.push(message)?;
-        existing
-            .map_or(0, |bucket| bucket.message_count)
-            .checked_add(message.message_count.max(0) as u64)
-            .ok_or_else(|| UsageAggregationError::new("session message count"))?;
-        existing
-            .map_or(0, |bucket| bucket.turn_count)
-            .checked_add(u64::from(message.is_turn_start))
-            .ok_or_else(|| UsageAggregationError::new("session turn count"))?;
-        if message.cost.is_finite() && message.cost > 0.0 {
-            let updated = existing.map_or(0.0, |bucket| bucket.cost) + message.cost;
-            if !updated.is_finite() {
-                return Err(UsageAggregationError::new("session cost"));
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn push(
         &mut self,
         message: &AttributedUsageRecord,
     ) -> Result<(), UsageAggregationError> {
         let timestamp = timestamp_seconds(message.timestamp);
         let key = (message.client, Arc::clone(&message.session_id));
-        let existing = self.sessions.get(&key);
+        let slot = self.sessions.entry(key);
+        let existing = match &slot {
+            Entry::Occupied(entry) => Some(entry.get()),
+            Entry::Vacant(_) => None,
+        };
         let mut tokens = existing
             .map(|bucket| bucket.tokens.clone())
             .unwrap_or_default();
@@ -185,7 +162,8 @@ impl SessionUsageBuilder {
             existing.map_or(0.0, |bucket| bucket.cost)
         };
 
-        let entry = self.sessions.entry(key).or_insert_with(|| SessionBucket {
+        // Only publish a new session or touch its identities after all counters fit.
+        let entry = slot.or_insert_with(|| SessionBucket {
             is_main_session: false,
             workspace_key: message.workspace_key.as_ref().map(Arc::clone),
             workspace_label: message.workspace_label.as_ref().map(Arc::clone),
