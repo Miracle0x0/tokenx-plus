@@ -366,6 +366,16 @@ impl PreparedAcquisition {
     pub fn source_fingerprint(&self) -> SourceFingerprint {
         self.inputs.source_fingerprint()
     }
+
+    /// A discovery failure can leave the same inventory as an earlier clean
+    /// scan (for example, an unreadable root that used to be empty). Never
+    /// suppress that failure or carry old input diagnostics into a new scan.
+    pub fn can_reuse_generation(&self, generation: &Generation) -> bool {
+        self.inputs.health.is_empty()
+            && generation.health().complete()
+            && generation.acquisition_config() == &self.config
+            && generation.source_fingerprint() == self.source_fingerprint()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -551,6 +561,12 @@ mod tests {
                 .contains("priority"));
             let mut cached: Generation =
                 bincode::deserialize(&bincode::serialize(&generation).unwrap()).unwrap();
+            let warning = crate::pricing::PricingDiagnostic::warning("catalog unavailable");
+            cached.rebind_pricing_diagnostics(vec![warning.clone()]);
+            assert_eq!(
+                cached.pricing_diagnostics(),
+                [warning, generation.pricing_diagnostics()[0].clone()]
+            );
             cached.rebind_pricing_diagnostics(Vec::new());
             assert_eq!(
                 cached.pricing_diagnostics(),

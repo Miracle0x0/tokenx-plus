@@ -1429,9 +1429,10 @@ fn test_codex_models_home_override_uses_the_explicit_home() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("\"gpt-5\""));
 }
 
-fn codex_models_json(home: &Path) -> serde_json::Value {
+fn codex_models_json(home: &Path, args: &[&str]) -> serde_json::Value {
     let output = offline_cmd_with_home(home)
         .args(["models", "--json", "--client", "codex", "--no-spinner"])
+        .args(args)
         .output()
         .unwrap();
     assert!(
@@ -1457,7 +1458,7 @@ fn test_codex_compressed_history_models_match_plain_and_cached_reports() {
         if pass == 1 {
             fs::remove_file(&plain).unwrap();
         }
-        let json = codex_models_json(tmp.path());
+        let json = codex_models_json(tmp.path(), &[]);
         assert_eq!(json["health"]["complete"], true);
         assert_eq!(model_token_sum(&json, "input"), 100);
         assert_eq!(model_token_sum(&json, "cacheRead"), 20);
@@ -1503,7 +1504,7 @@ fn test_codex_cache_write_tokens_and_cost_survive_cached_models_projection() {
 
     // Exercise both cold acquisition and a subsequent cached invocation.
     for _ in 0..2 {
-        let json = codex_models_json(tmp.path());
+        let json = codex_models_json(tmp.path(), &[]);
         assert_eq!(model_rows(&json).len(), 1);
         assert_eq!(model_token_sum(&json, "input"), 200);
         assert_eq!(model_token_sum(&json, "output"), 100);
@@ -2029,17 +2030,12 @@ fn codex_service_tier_prices_and_warnings_survive_generation_cache() {
             }),
         )
         .unwrap();
-        for _ in 0..2 {
-            let output = offline_cmd_with_home(tmp.path())
-                .args(["models", "--json", "--client", "codex", "--no-spinner"])
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        // Cold scan, warm input shards, then a verified generation.
+        for pass in 0..3 {
+            if pass == 2 {
+                warm_codex_generation(tmp.path());
+            }
+            let document = codex_models_json(tmp.path(), &["--offline"]);
             let rows = model_rows(&document);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0]["tokens"]["input"], 100);
@@ -3302,6 +3298,110 @@ fn cache_warm_writes_to_canonical_path() {
         config_dir.join("cache/generation.bin").exists(),
         "cache warm should populate the canonical cache path"
     );
+}
+
+fn warm_codex_generation(home: &Path) {
+    cmd_with_home(home)
+        .args(["--offline", "cache", "warm", "--client", "codex"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn models_reuses_a_verified_generation_without_accessing_shards() {
+    let tmp = create_codex_fixture_dir();
+    let home = tmp.path();
+    let cache = home.join(".tokenx/cache");
+    let catalog = cache.join("pricing-openrouter.json");
+    fs::remove_file(&catalog).unwrap();
+    warm_codex_generation(home);
+    let generation = cache.join("generation.bin");
+    let original = fs::read(&generation).unwrap();
+    fs::rename(cache.join("shards"), cache.join("saved-shards")).unwrap();
+
+    // The catalog is still unavailable, but its diagnostic has changed.
+    fs::write(&catalog, "invalid").unwrap();
+    let report = codex_models_json(home, &["--offline", "--group-by", "client,model"]);
+    assert_eq!(report["data"]["totals"]["tokens"], 150);
+    assert_eq!(report["data"]["groupBy"], "client,model");
+    assert_eq!(report["health"]["complete"], true);
+    assert!(report["metadata"]["pricingDiagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pricing cache ignored"));
+    assert!(!cache.join("shards").exists());
+    assert_eq!(fs::read(generation).unwrap(), original);
+}
+
+#[test]
+fn models_rechecks_inputs_and_acquisition_settings_even_for_a_fresh_generation() {
+    let tmp = create_codex_fixture_dir();
+    let home = tmp.path();
+    warm_codex_generation(home);
+    let cache = home.join(".tokenx/cache");
+    let generation = cache.join("generation.bin");
+    let original = fs::read(&generation).unwrap();
+
+    let filtered = codex_models_json(home, &["--offline", "--since", "2027-01-01"]);
+    assert_eq!(filtered["data"]["totals"]["tokens"], 0);
+    tokenx_engine::pricing::cache::save_cache(
+        &cache,
+        "pricing-litellm.json",
+        &serde_json::json!({"gpt-4o-mini": {"input_cost_per_token": 1.0}}),
+    )
+    .unwrap();
+    assert_eq!(
+        codex_models_json(home, &["--offline"])["data"]["totals"]["cost"],
+        100.0
+    );
+
+    prime_pricing_cache(home);
+    fs::remove_file(home.join(".codex/sessions/session-1.jsonl")).unwrap();
+    let empty = codex_models_json(home, &["--offline"]);
+    assert_eq!(empty["data"]["totals"]["tokens"], 0);
+    assert_eq!(empty["metadata"]["inputFootprint"]["codex"], 0);
+    assert_eq!(fs::read(generation).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn models_exposes_new_discovery_failures_and_retries_degraded_generations() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    prime_pricing_cache(home);
+    warm_codex_generation(home);
+
+    // Neither scan yields any input units, so their fingerprints match.
+    let root = home.join(".codex");
+    fs::write(&root, "not a directory").unwrap();
+    assert_eq!(
+        codex_models_json(home, &["--offline"])["health"]["failedInputs"],
+        1
+    );
+    warm_codex_generation(home);
+    fs::remove_file(root).unwrap();
+    assert_eq!(
+        codex_models_json(home, &["--offline"])["health"]["complete"],
+        true
+    );
+}
+
+#[test]
+fn models_reports_generation_corruption_and_rebuilds_without_overwriting_it() {
+    let tmp = create_codex_fixture_dir();
+    let home = tmp.path();
+    let generation = home.join(".tokenx/cache/generation.bin");
+    fs::write(&generation, "invalid").unwrap();
+    let output = cmd_with_home(home)
+        .arg("--offline")
+        .args(["models", "--client", "codex", "--json", "--no-spinner"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Generation cache warning"))
+        .stderr(predicate::str::contains("decode failure"));
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["data"]["totals"]["tokens"], 150);
+    assert_eq!(fs::read(generation).unwrap(), b"invalid");
 }
 
 #[test]

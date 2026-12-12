@@ -659,8 +659,9 @@ impl Generation {
         self
     }
 
-    pub fn rebind_pricing_diagnostics(&mut self, diagnostics: PricingDiagnostics) {
-        self.pricing_diagnostics.retain(|diagnostic| {
+    pub fn rebind_pricing_diagnostics(&mut self, mut diagnostics: PricingDiagnostics) {
+        // Match acquisition order: current catalog diagnostics precede usage-derived ones.
+        diagnostics.extend(self.pricing_diagnostics.drain(..).filter(|diagnostic| {
             matches!(
                 diagnostic.kind(),
                 crate::pricing::PricingDiagnosticKind::ServiceTierUnavailable
@@ -668,8 +669,8 @@ impl Generation {
                     | crate::pricing::PricingDiagnosticKind::BillingRateUnavailable
                     | crate::pricing::PricingDiagnosticKind::RequestTierUnavailable
             )
-        });
-        self.pricing_diagnostics.extend(diagnostics);
+        }));
+        self.pricing_diagnostics = diagnostics;
     }
 
     pub fn pricing_status(&self) -> PricingStatus {

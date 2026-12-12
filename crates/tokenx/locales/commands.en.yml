@@ -8,6 +8,7 @@ commands:
     warmed: "Generation cache warmed."
   models:
     scanning: "Scanning session data..."
+    cache_rebuild: "Generation cache warning (%{failure}). Rebuilding the report from local inputs."
     processing_time: "Processing time: %{ms}ms (Rust native)"
     header:
       workspace: "Workspace"

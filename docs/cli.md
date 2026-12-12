@@ -107,9 +107,9 @@ tokenx models --group-by machine,model --json --no-spinner
 ```
 
 `tokenx models` and `tokenx models --group-by model` are identical. Both
-consume the same `UsageData.models` projection as the TUI Models tab, including
-its token normalization, pricing, model identity, Client and Provider
-attribution, and ordering semantics. The table exposes:
+derive model rows from the same usage index as the TUI Models tab, with the
+same token normalization, pricing, model identity, Client and Provider
+attribution, and ordering. The table exposes:
 
 ```text
 Machine?/Workspace?  Model  Client  Provider  Input  Output  Cache×  Cache R  Cache W
@@ -236,9 +236,12 @@ tokenx cache warm --client codex
 tokenx cache prune
 ```
 
-`cache warm` explicitly builds the canonical generation cache for its Client
-scope. Models never writes that generation cache. Input-record shards remain an
-internal derived cache and are written while parsing.
+`cache warm` builds the canonical generation cache for its Client scope.
+`models` checks local inputs on every run and can reuse a healthy generation
+from the TUI or `cache warm` when the input inventory and acquisition settings
+match, including the date range and pricing. If the cache is unreadable or
+invalid, `models` warns on stderr and rebuilds the report from local inputs.
+`models` never writes the generation cache. Parsing can write input-record shards.
 
 `cache prune` removes orphaned Inputs and stale decoder contracts.
 Unreadable or unclassifiable shards make the explicit maintenance command fail
