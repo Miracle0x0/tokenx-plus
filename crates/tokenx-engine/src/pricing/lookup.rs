@@ -12,11 +12,10 @@ const TIERED_PRICING_THRESHOLD_200K_TOKENS: f64 = 200_000.0;
 const TIERED_PRICING_THRESHOLD_256K_TOKENS: f64 = 256_000.0;
 const TIERED_PRICING_THRESHOLD_272K_TOKENS: f64 = 272_000.0;
 
-#[derive(Clone)]
-struct CachedResult {
-    pricing: ModelPricing,
-    pricing_source: String,
-    matched_key: String,
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LookupKey {
+    model_id: String,
+    provider_scope: Option<String>,
 }
 
 struct CatalogKey {
@@ -39,9 +38,10 @@ pub struct PricingLookup {
     openrouter_keys: Arc<[CatalogKey]>,
     models_dev_keys: Arc<[CatalogKey]>,
     order: SourceOrder,
-    lookup_cache: RwLock<HashMap<String, Option<CachedResult>>>,
+    lookup_cache: RwLock<HashMap<LookupKey, Option<LookupResult>>>,
 }
 
+#[derive(Clone)]
 pub struct LookupResult {
     pub pricing: ModelPricing,
     pub pricing_source: String,
@@ -149,42 +149,34 @@ impl PricingLookup {
         provider_id: Option<&str>,
     ) -> Option<LookupResult> {
         let provider_scope = resolved_provider_scope(provider_id, canonical_model_id);
-        let cache_key = build_lookup_cache_key(canonical_model_id, provider_scope);
-
+        // Cache only public row selection. Billing overrides precede this lookup,
+        // and request size, tier and time still apply to each usage record.
+        let key = LookupKey {
+            model_id: canonical_model_id.to_owned(),
+            provider_scope: provider_scope.map(str::to_owned),
+        };
         if let Some(cached) = self
             .lookup_cache
             .read()
-            .ok()
-            .and_then(|cache| cache.get(&cache_key).cloned())
+            .expect("pricing lookup lock poisoned")
+            .get(&key)
         {
-            return cached.map(|cached| LookupResult {
-                pricing: cached.pricing,
-                pricing_source: cached.pricing_source,
-                matched_key: cached.matched_key,
-                billing_provider: None,
-            });
+            return cached.clone();
         }
 
         let result = self.lookup_canonical(canonical_model_id, None, provider_scope);
-
-        if let Ok(mut cache) = self.lookup_cache.write() {
-            if cache.len() >= MAX_LOOKUP_CACHE_ENTRIES {
-                let evict_count = cache.len() / 4;
-                let keys_to_remove: Vec<String> = cache.keys().take(evict_count).cloned().collect();
-                for key in keys_to_remove {
-                    cache.remove(&key);
-                }
+        let mut cache = self
+            .lookup_cache
+            .write()
+            .expect("pricing lookup lock poisoned");
+        if cache.len() >= MAX_LOOKUP_CACHE_ENTRIES {
+            let evict_count = cache.len() / 4;
+            let keys_to_remove: Vec<_> = cache.keys().take(evict_count).cloned().collect();
+            for key in keys_to_remove {
+                cache.remove(&key);
             }
-            cache.insert(
-                cache_key,
-                result.as_ref().map(|result| CachedResult {
-                    pricing: result.pricing.clone(),
-                    pricing_source: result.pricing_source.clone(),
-                    matched_key: result.matched_key.clone(),
-                }),
-            );
         }
-
+        cache.insert(key, result.clone());
         result
     }
 
@@ -216,6 +208,9 @@ impl PricingLookup {
         forced_pricing_source: Option<&str>,
         provider_id: Option<&str>,
     ) -> Option<LookupResult> {
+        if forced_pricing_source.is_none() {
+            return self.lookup_canonical_with_provider(model_id, provider_id);
+        }
         let provider_scope = resolved_provider_scope(provider_id, model_id);
         self.lookup_canonical(model_id, forced_pricing_source, provider_scope)
     }
@@ -291,6 +286,13 @@ impl PricingLookup {
         None
     }
 
+    pub(super) fn prices(&self) -> impl Iterator<Item = &ModelPricing> {
+        self.litellm
+            .values()
+            .chain(self.openrouter.values())
+            .chain(self.models_dev.values())
+    }
+
     fn catalog(
         &self,
         source: CatalogSource,
@@ -354,8 +356,9 @@ fn sorted_catalog_keys(
             .cmp(&right.raw.contains('/'))
             .then_with(|| {
                 left.raw
-                    .to_ascii_lowercase()
-                    .cmp(&right.raw.to_ascii_lowercase())
+                    .bytes()
+                    .map(|b| b.to_ascii_lowercase())
+                    .cmp(right.raw.bytes().map(|b| b.to_ascii_lowercase()))
             })
             .then_with(|| left.raw.cmp(&right.raw))
     });
@@ -437,6 +440,10 @@ fn is_valid_price_value(value: f64) -> bool {
 }
 
 fn has_any_usable_pricing(pricing: &ModelPricing) -> bool {
+    ordinary_rates(pricing).any(is_valid_price_value)
+}
+
+fn ordinary_rates(pricing: &ModelPricing) -> impl Iterator<Item = f64> + '_ {
     [
         pricing.input_cost_per_token_above_100k_tokens,
         pricing.output_cost_per_token_above_100k_tokens,
@@ -462,9 +469,13 @@ fn has_any_usable_pricing(pricing: &ModelPricing) -> bool {
         pricing.cache_creation_input_token_cost_above_1hr_above_200k_tokens,
     ]
     .into_iter()
-    .any(|price| price.is_some_and(is_valid_price_value))
-        || pricing.time_period_prices.as_ref().is_some_and(|periods| {
-            periods.iter().any(|period| {
+    .flatten()
+    .chain(
+        pricing
+            .time_period_prices
+            .iter()
+            .flatten()
+            .flat_map(|period| {
                 [
                     period.input_cost_per_token,
                     period.output_cost_per_token,
@@ -472,9 +483,42 @@ fn has_any_usable_pricing(pricing: &ModelPricing) -> bool {
                     period.cache_creation_input_token_cost,
                 ]
                 .into_iter()
-                .any(|price| price.is_some_and(is_valid_price_value))
-            })
-        })
+                .flatten()
+            }),
+    )
+}
+
+// Source validation bounds the sum of all non-negative token buckets by
+// i64::MAX. Rates partition those buckets, so twice that total leaves ample
+// room for rounding in the sum of tier costs. Larger rates are still valid,
+// but we must compute each cost to observe possible non-finite rejections.
+pub(super) fn costs_always_finite(pricing: &ModelPricing) -> bool {
+    let tiers = &pricing.service_tiers;
+    ordinary_rates(pricing)
+        .chain(
+            [
+                pricing.cache_creation_input_token_cost_above_272k_tokens,
+                tiers.input_cost_per_token_priority,
+                tiers.output_cost_per_token_priority,
+                tiers.cache_read_input_token_cost_priority,
+                tiers.cache_creation_input_token_cost_priority,
+                tiers.input_cost_per_token_above_272k_tokens_priority,
+                tiers.output_cost_per_token_above_272k_tokens_priority,
+                tiers.cache_read_input_token_cost_above_272k_tokens_priority,
+                tiers.cache_creation_input_token_cost_above_272k_tokens_priority,
+                tiers.input_cost_per_token_flex,
+                tiers.output_cost_per_token_flex,
+                tiers.cache_read_input_token_cost_flex,
+                tiers.cache_creation_input_token_cost_flex,
+                tiers.input_cost_per_token_above_272k_tokens_flex,
+                tiers.output_cost_per_token_above_272k_tokens_flex,
+                tiers.cache_read_input_token_cost_above_272k_tokens_flex,
+                tiers.cache_creation_input_token_cost_above_272k_tokens_flex,
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .all(|rate| (rate * (2.0 * i64::MAX as f64)).is_finite())
 }
 
 fn has_time_period_pricing(pricing: &ModelPricing) -> bool {
@@ -570,17 +614,6 @@ fn lookup_result_if_usable(
         matched_key: matched_key.into(),
         billing_provider: None,
     })
-}
-
-fn build_lookup_cache_key(model_id: &str, provider_scope: Option<&str>) -> String {
-    match provider_scope {
-        Some(provider_scope) => format!(
-            "{}|{}",
-            provider_scope.to_ascii_lowercase(),
-            model_id.to_ascii_lowercase()
-        ),
-        None => model_id.to_ascii_lowercase(),
-    }
 }
 
 pub fn compute_cost(

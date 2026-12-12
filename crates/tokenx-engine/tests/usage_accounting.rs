@@ -10,6 +10,17 @@ use tokenx_engine::{
 };
 
 fn acquire(home: &Path, client: ClientId, key: &str, row: ModelPricing) -> Generation {
+    acquire_range(home, client, key, row, DateRange::none(), "UTC")
+}
+
+fn acquire_range(
+    home: &Path,
+    client: ClientId,
+    key: &str,
+    row: ModelPricing,
+    dates: DateRange,
+    zone: &str,
+) -> Generation {
     let pricing = Arc::new(ResolvedPricingSnapshot::explicit(
         PricingContext::explicit_with_catalog("none", "accounting-test"),
         Some(Arc::new(PricingService::new(
@@ -20,10 +31,10 @@ fn acquire(home: &Path, client: ClientId, key: &str, row: ModelPricing) -> Gener
     ));
     let config = AcquisitionConfig::new(
         home.to_owned(),
-        DateRange::none(),
+        dates,
         ClientUniverse::new([client]).unwrap(),
         Default::default(),
-        CalendarContext::explicit("UTC").unwrap(),
+        CalendarContext::explicit(zone).unwrap(),
         pricing.context().clone(),
     )
     .unwrap();
@@ -121,4 +132,83 @@ fn grok_multi_call_tier_ambiguity_keeps_tokens_and_diagnostics_across_caches() {
             .iter()
             .any(|issue| issue.kind() == PricingDiagnosticKind::RequestTierUnavailable));
     }
+}
+
+#[test]
+fn date_pricing_keeps_cross_midnight_dedup_and_runtime_rejections_on_warm_shards() {
+    let home = tempfile::tempdir().unwrap();
+    for (directory, timestamp, usage) in [
+        (
+            "sessions",
+            "2026-07-02T06:59:59Z",
+            json!({"output_tokens":2}),
+        ),
+        (
+            "archived_sessions",
+            "2026-07-02T07:00:00Z",
+            json!({"input_tokens":3}),
+        ),
+    ] {
+        let dir = home.path().join(".codex").join(directory);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rows = [
+            json!({"type":"session_meta","payload":{"id":"shared"}}),
+            json!({"type":"token_usage_record","timestamp":timestamp,"payload":{
+                "model":"gpt-5","response_id":"same","usage":usage}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        ];
+        let mut file = String::new();
+        for row in rows {
+            file.push_str(&row.to_string());
+            file.push('\n');
+        }
+        std::fs::write(dir.join("session.jsonl"), file).unwrap();
+    }
+    let date = jiff::civil::Date::new(2026, 7, 2).unwrap();
+    let day = DateRange::bounded(Some(date), Some(date)).unwrap();
+    let report = |dates, output_rate| {
+        let generation = acquire_range(
+            home.path(),
+            ClientId::Codex,
+            "gpt-5",
+            ModelPricing {
+                input_cost_per_token: Some(2.0),
+                output_cost_per_token: Some(output_rate),
+                ..Default::default()
+            },
+            dates,
+            "America/Los_Angeles",
+        );
+        let models = generation
+            .project_models(&ClientSelection::all(generation.universe()), GroupBy::Model)
+            .unwrap();
+        (
+            models.total_tokens,
+            models.total_cost,
+            generation.health().clone(),
+        )
+    };
+
+    // The original, just before local midnight, still owns the response.
+    let (tokens, cost, health) = report(day.clone(), 1.0);
+    assert_eq!((tokens, cost), (0, 0.0));
+    assert!(health.complete());
+
+    // Changing the range must recover the original source record from its shard.
+    let (tokens, cost, health) = report(DateRange::none(), 1.0);
+    assert_eq!((tokens, cost), (2, 2.0));
+    assert!(health.complete());
+
+    // If pricing rejects the original, the archived copy can own this key.
+    let (tokens, cost, health) = report(day.clone(), f64::MAX);
+    assert_eq!((tokens, cost), (3, 6.0));
+    assert_eq!(health.rejected_records(), 1);
+    assert_eq!(
+        health.issues[0].issue.as_str(),
+        "pricing-computation-failed"
+    );
+
+    let (tokens, cost, health) = report(day, 1.0);
+    assert_eq!((tokens, cost), (0, 0.0));
+    assert!(health.complete());
 }

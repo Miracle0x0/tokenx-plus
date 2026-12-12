@@ -17,7 +17,7 @@ use crate::integrations::{
     UnitRecordPayload,
 };
 use crate::records::UsageRecord;
-use crate::{input_record_cache, pricing, records};
+use crate::{input_record_cache, records};
 
 pub(crate) struct Driver;
 
@@ -246,7 +246,7 @@ fn fold_codex_units(
             ctx,
         );
         if finalization {
-            rejections.merge(&finalize_codex_messages(
+            rejections.merge(&crate::finalization::price_source_eligible_messages(
                 &mut messages,
                 ctx.pricing,
                 &ctx.model_mappings,
@@ -380,14 +380,6 @@ fn parse_full_log_input(
         parsed.health.status = InputStatus::Partial { failure };
     }
     Ok(parsed)
-}
-
-fn finalize_codex_messages(
-    messages: &mut Vec<UsageRecord>,
-    pricing: Option<&pricing::PricingService>,
-    model_mappings: &crate::ModelMappings,
-) -> crate::input_health::RejectionSummary {
-    crate::finalization::price_source_eligible_messages(messages, pricing, model_mappings)
 }
 
 struct CodexCacheMaterial {

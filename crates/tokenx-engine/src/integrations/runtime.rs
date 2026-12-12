@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
+use crate::finalization::RecordPricing;
 use crate::input_health::{
     DataHealth, InputDiagnosticKind, InputFailure, InputHealth, InputStatus, RejectionSummary,
 };
 use crate::input_record_cache;
-use crate::pricing;
 use crate::records::UsageRecord;
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
 pub(crate) struct FoldContext<'a> {
     binding: IntegrationBinding,
     pub input_cache: &'a mut input_record_cache::InputRecordShardStore,
-    pub pricing: Option<&'a pricing::PricingService>,
+    pub pricing: RecordPricing<'a>,
     pub model_mappings: crate::ModelMappings,
     pub machine_labels: std::sync::Arc<crate::machine_labels::MachineLabels>,
     calendar: crate::CalendarContext,
@@ -28,12 +28,12 @@ impl<'a> FoldContext<'a> {
     pub(crate) fn new(
         binding: IntegrationBinding,
         input_cache: &'a mut input_record_cache::InputRecordShardStore,
-        pricing: Option<&'a pricing::PricingService>,
+        pricing: Option<&'a crate::pricing::PricingService>,
     ) -> Self {
         Self::new_with_cancellation(
             binding,
             input_cache,
-            pricing,
+            RecordPricing::all(pricing),
             crate::CalendarContext::explicit("UTC").expect("UTC is a valid IANA timezone"),
             crate::engine::AcquisitionCancellation::default(),
             crate::ModelMappings::default(),
@@ -43,7 +43,7 @@ impl<'a> FoldContext<'a> {
     pub(crate) fn new_with_cancellation(
         binding: IntegrationBinding,
         input_cache: &'a mut input_record_cache::InputRecordShardStore,
-        pricing: Option<&'a pricing::PricingService>,
+        pricing: RecordPricing<'a>,
         calendar: crate::CalendarContext,
         cancellation: crate::engine::AcquisitionCancellation,
         model_mappings: crate::ModelMappings,

@@ -45,6 +45,7 @@ Architecture decision records (ADRs) document accepted Tokenx contracts and the 
 | [0039](0039-jiff-calendar-and-time-parsing.md) | Jiff calendar and timestamp semantics | Accepted |
 | [0040](0040-litellm-gpt-provider-scope.md) | LiteLLM GPT provider scope | Accepted |
 | [0041](0041-antigravity-local-history.md) | Antigravity local history and transcript accounting | Accepted |
+| [0042](0042-verified-models-cache-reuse.md) | Verified generation reuse for Models | Accepted |
 
 ## Conventions
 

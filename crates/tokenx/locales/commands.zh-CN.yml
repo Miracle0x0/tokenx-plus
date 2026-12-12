@@ -8,6 +8,7 @@ commands:
     warmed: "Generation 缓存已预热。"
   models:
     scanning: "正在扫描会话数据..."
+    cache_rebuild: "Generation 缓存异常（%{failure}）。正在根据本地输入重新生成报告。"
     processing_time: "处理耗时：%{ms}ms（Rust 原生）"
     header:
       workspace: "工作区"

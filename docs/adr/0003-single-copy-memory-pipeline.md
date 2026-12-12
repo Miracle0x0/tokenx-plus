@@ -32,8 +32,8 @@ only its identity. `AcquisitionConfig` only validates and normalizes those
 explicit values; neither its constructor nor the acquisition engine rereads
 ambient environment or pricing state during discovery and refresh.
 
-The three public pricing cache files are captured and parsed concurrently into
-fixed source slots. Resolution and diagnostics still merge in canonical
+The caller and two scoped threads capture and parse the three public pricing
+cache files concurrently. Resolution and diagnostics merge in canonical
 LiteLLM, OpenRouter, and models.dev order. Startup reuses this parsed snapshot
 while all three fresh files retain their size, modification time, and native
 identity. ADR 0016 defines pricing-cache freshness and metadata-only renewal.
@@ -59,8 +59,8 @@ Selected integrations discover their agent roots and snapshot input metadata
 concurrently on the bounded acquisition executor. Their results are restored to
 canonical client order before fingerprinting, health aggregation, or execution.
 `AcquisitionEngine` initializes that executor lazily and reuses it for cache
-planning, parsing, and later refreshes, so a cache-only startup creates no
-worker pool and repeated refreshes do not recreate threads.
+planning, parsing, and later refreshes. A fresh TUI cache hit creates no
+acquisition pool and repeated refreshes reuse the same workers.
 
 `DiscoveredInput` is source-neutral. Its `DecoderKind` directly carries every
 typed detail required to select decoder behavior. Persisted `DecoderVersion`
@@ -185,7 +185,9 @@ canonicalized and priced in place. A pricing computation failure rejects only
 that runtime record under `pricing-computation-failed`; it is not persisted in
 the shard because it belongs to the current pricing snapshot rather than the
 authoritative source. Warm hits restore stable rejection counts from the header
-and deterministically rerun canonicalization and pricing over the cached body.
+and rerun canonicalization and pricing over the cached body. ADR 0042 defines
+when rows outside the requested dates can skip cost estimation while retaining
+input-wide validation and deduplication.
 Client attribution occurs only after those operations when the bound sink emits
 the messages.
 
@@ -322,21 +324,18 @@ ADR 0007 and ADR 0015 own refresh installation and publication ordering.
 
 After headless acquisition or TUI background persistence, Linux/glibc builds
 trim freed pages. Generation installation on the terminal thread does not trim
-the allocator. The application composition root limits glibc to one
-arena before constructing the Tokio runtime or any acquisition worker threads,
-so short-lived parallel folds do not leave detached arena high-water marks; a
-rejected allocator policy fails process initialization explicitly.
+the allocator. Before starting Tokio or acquisition workers, the application
+limits glibc to four arenas for `models` and `cache warm` and one for the TUI
+and other commands. An explicit `MALLOC_ARENA_MAX` takes precedence. A rejected
+allocator policy fails process initialization explicitly.
 The Tokio runtime uses two workers so terminal, timer, subscription, and pricing
 I/O remain responsive without multiplying allocator arenas by the host CPU
-count. CPU scanning and parsing run on a pool scoped to one prepared
-acquisition, bounded to four
-workers or the machine's available parallelism when lower; acquisition
-therefore cannot silently expand onto Rayon's host-sized global pool, and a
-fresh cache hit retains no idle CPU pool. The synchronous acquisition owner
-loads its pricing snapshot and installs the CPU fold on that pool. The fold
-therefore finishes or propagates its panic before the call returns; the TUI
-runs that owner on its joined acquisition thread. Other platforms retain native
-allocator behavior.
+count. The acquisition engine owns a scanning and parsing pool with up to
+four workers, limited by the machine's available parallelism. The synchronous
+acquisition owner installs the fold on that pool with the resolved pricing
+snapshot. The fold finishes or propagates its panic before the call returns.
+The TUI runs that owner on its joined acquisition thread. Other platforms
+retain native allocator behavior.
 
 ## Consequences
 

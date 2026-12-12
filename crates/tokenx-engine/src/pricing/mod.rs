@@ -279,6 +279,14 @@ impl PricingService {
         }
     }
 
+    pub(crate) fn costs_always_finite(&self) -> bool {
+        self.lookup
+            .prices()
+            .chain(self.custom.entries().map(|(_, price)| price))
+            .chain(self.custom.scoped_entries().map(|(_, _, price)| price))
+            .all(lookup::costs_always_finite)
+    }
+
     // @keep: the retain logic is non-trivial (lowercase + prefix match); this doc
     // explains *why* these entries are dropped, not just *what* the code does.
     /// Filter out LiteLLM entries from subscription-based providers (e.g. github_copilot/)
@@ -812,34 +820,29 @@ impl CapturedPublicPricingCatalogs {
         let litellm_path = cache_dir.join(CACHED_CATALOG_FILES[0]);
         let openrouter_path = cache_dir.join(CACHED_CATALOG_FILES[1]);
         let models_dev_path = cache_dir.join(CACHED_CATALOG_FILES[2]);
-        let (litellm, (openrouter, models_dev)) = rayon::join(
-            || {
-                let (seed, reusable) = capture_catalog_seed(
-                    CapturedPricingFile::read(&litellm_path, MAX_CATALOG_SNAPSHOT_BYTES),
-                    &litellm_path,
-                    "LiteLLM",
-                );
-                (seed.map(PricingService::filter_litellm_data), reusable)
-            },
-            || {
-                rayon::join(
-                    || {
-                        capture_catalog_seed(
-                            CapturedPricingFile::read(&openrouter_path, MAX_CATALOG_SNAPSHOT_BYTES),
-                            &openrouter_path,
-                            "OpenRouter",
-                        )
-                    },
-                    || {
-                        capture_catalog_seed(
-                            CapturedPricingFile::read(&models_dev_path, MAX_CATALOG_SNAPSHOT_BYTES),
-                            &models_dev_path,
-                            "models.dev",
-                        )
-                    },
+        // There are exactly three catalogs. Use the caller and two scoped
+        // readers without starting a process-wide Rayon pool on cache hits.
+        let (litellm, openrouter, models_dev) = std::thread::scope(|scope| {
+            let capture = |path: &Path, label: &str| {
+                capture_catalog_seed(
+                    CapturedPricingFile::read(path, MAX_CATALOG_SNAPSHOT_BYTES),
+                    path,
+                    label,
                 )
-            },
-        );
+            };
+            let openrouter = scope.spawn(move || capture(&openrouter_path, "OpenRouter"));
+            let models_dev = scope.spawn(move || capture(&models_dev_path, "models.dev"));
+            let (seed, reusable) = capture(&litellm_path, "LiteLLM");
+            (
+                (seed.map(PricingService::filter_litellm_data), reusable),
+                openrouter
+                    .join()
+                    .expect("OpenRouter catalog reader panicked"),
+                models_dev
+                    .join()
+                    .expect("models.dev catalog reader panicked"),
+            )
+        });
         let reusable_files = match (litellm.1, openrouter.1, models_dev.1) {
             (Some(a), Some(b), Some(c)) => Some([a, b, c]),
             _ => None,

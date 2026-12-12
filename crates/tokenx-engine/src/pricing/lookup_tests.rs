@@ -924,3 +924,47 @@ fn one_hour_pricing_keeps_selected_provider_and_catalog_authority() {
         Err(PricingComputationError::MissingCacheWrite1hRate)
     );
 }
+
+#[test]
+fn automatic_usage_lookup_caches_public_hits_and_misses_only() {
+    let service = PricingService::new(
+        HashMap::from([("shared".into(), pricing(1.0, 2.0))]),
+        HashMap::from([("shared".into(), pricing(3.0, 4.0))]),
+    );
+    let usage = TokenBreakdown {
+        input: 1,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        for (model, expected) in [("shared", 1.0), ("unknown-model", 0.0)] {
+            let estimate = service
+                .estimate_canonical_usage(model, Some("vendor"), &usage, Default::default())
+                .unwrap();
+            assert_eq!(estimate.cost, expected);
+        }
+    }
+    let forced = service
+        .lookup_canonical_with_billing_provider("shared", Some("openrouter"), Some("vendor"), None)
+        .unwrap();
+    assert_eq!(forced.pricing.input_cost_per_token, Some(3.0));
+    let cache = service.lookup.lookup_cache.read().unwrap();
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.values().filter(|entry| entry.is_none()).count(), 1);
+}
+
+#[test]
+fn cache_keys_preserve_provider_and_model_boundaries() {
+    let lookup = PricingLookup::new(
+        HashMap::from([
+            ("a|b".into(), pricing(1.0, 2.0)),
+            ("b".into(), pricing(3.0, 4.0)),
+        ]),
+        HashMap::new(),
+    );
+    let first = lookup.lookup_canonical_with_provider("a|b", None).unwrap();
+    let second = lookup
+        .lookup_canonical_with_provider("b", Some("a"))
+        .unwrap();
+    assert_eq!(first.matched_key, "a|b");
+    assert_eq!(second.matched_key, "b");
+}

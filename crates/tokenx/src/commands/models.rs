@@ -9,10 +9,12 @@ use crate::formatting::{
     format_cache_hit_rate, format_cost_per_million, format_tokens_with_commas,
     get_client_display_names, get_provider_display_name, truncate_model_display_name,
 };
+use crate::generation_cache::{load_generation_cache, CacheResult};
 use anyhow::Result;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use tokenx_engine::projection::{ModelProjection, UsageModelEntry, UsageTokenBreakdown};
-use tokenx_engine::{ClientId, ClientSelection, GroupBy};
+use tokenx_engine::{AcquisitionEngine, ClientId, ClientSelection, Generation, GroupBy};
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +56,30 @@ fn model_totals(
 
 fn model_clients_include(model: &UsageModelEntry, client: ClientId) -> bool {
     model.clients.contains(&client)
+}
+
+fn models_generation(acquisition: &AcquisitionEngine, path: &Path) -> Result<Generation> {
+    let prepared = acquisition.prepare()?;
+    // The CLI always checks the current inputs, even for a fresh cache.
+    // Age alone does not invalidate a generation confirmed by this inventory.
+    match load_generation_cache(path, acquisition.config()) {
+        CacheResult::Fresh(generation)
+        | CacheResult::Stale {
+            generation,
+            retry_backoff: None,
+        } if prepared.can_reuse_generation(&generation) => {
+            return Ok(generation
+                .with_pricing_diagnostics(acquisition.pricing_snapshot().diagnostics().to_vec()));
+        }
+        CacheResult::Failure(failure) => {
+            eprintln!(
+                "{}",
+                rust_i18n::t!("commands.models.cache_rebuild", failure = failure)
+            );
+        }
+        _ => {}
+    }
+    build_generation(acquisition, prepared)
 }
 
 pub(crate) fn run_models(plan: ResolvedModelsPlan, no_spinner: bool) -> Result<()> {
@@ -103,8 +129,7 @@ pub(crate) fn run_models(plan: ResolvedModelsPlan, no_spinner: bool) -> Result<(
         settings.model_mappings.clone(),
     )?;
     let resolved_home_dir = acquisition.config().resolved_home_dir().to_path_buf();
-    let prepared = acquisition.prepare()?;
-    let generation = build_generation(&acquisition, prepared)?;
+    let generation = models_generation(&acquisition, &paths.generation_cache_file())?;
     let clients = ClientSelection::all(generation.universe());
     let data = generation.project_models(&clients, group_by)?;
     let input_footprint = generation.input_footprint().clone();
