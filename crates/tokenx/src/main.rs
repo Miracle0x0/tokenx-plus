@@ -27,17 +27,7 @@ use failure::{CliFailure, FailureClass};
 const TOKIO_WORKER_THREADS: usize = 2;
 
 fn main() {
-    let runtime = match build_process_runtime() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!(
-                "{}",
-                rust_i18n::t!("main.error.runtime_init", error = error)
-            );
-            std::process::exit(1);
-        }
-    };
-    match run(&runtime) {
+    match run() {
         Ok(ExecutionOutcome::Completed) => {}
         Ok(ExecutionOutcome::Interrupted) => std::process::exit(130),
         Err(error) => {
@@ -51,20 +41,23 @@ fn main() {
     }
 }
 
-/// Install process-wide memory policy before constructing any worker threads.
 fn build_process_runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    configure_allocator()?;
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(TOKIO_WORKER_THREADS)
         .enable_all()
         .build()
 }
 
-/// Keep transient parallel acquisition allocations in one glibc arena.
-fn configure_allocator() -> std::io::Result<()> {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+// Headless scans release their arenas on exit. The long-lived TUI instead
+// keeps one arena so successive refreshes do not retain per-worker heaps.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_allocator(plan: &ExecutionPlan<cli::PendingPricing>) -> std::io::Result<()> {
     if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-        let configured = unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+        let arenas = match plan {
+            ExecutionPlan::Models(_) | ExecutionPlan::CacheWarm(_) => 4,
+            _ => 1,
+        };
+        let configured = unsafe { libc::mallopt(libc::M_ARENA_MAX, arenas) };
         if configured == 0 {
             return Err(std::io::Error::other(
                 "glibc rejected the process allocator arena limit",
@@ -74,7 +67,7 @@ fn configure_allocator() -> std::io::Result<()> {
     Ok(())
 }
 
-fn run(runtime: &tokio::runtime::Runtime) -> std::result::Result<ExecutionOutcome, CliFailure> {
+fn run() -> std::result::Result<ExecutionOutcome, CliFailure> {
     // Clap owns validation and error reporting, but raw scanning lets us set
     // the locale before Clap renders help or a parse error.
     let cli_language = i18n::scan_cli_language(std::env::args_os());
@@ -83,8 +76,17 @@ fn run(runtime: &tokio::runtime::Runtime) -> std::result::Result<ExecutionOutcom
 
     let cli = Cli::parse_from_env();
     let plan = ExecutionPlan::resolve(cli, TerminalState::detect())?;
-    let plan = bind_pricing(plan, runtime);
-    execute(plan, runtime)
+    let init_error = |error: std::io::Error| {
+        anyhow::anyhow!(
+            "{}",
+            rust_i18n::t!("main.error.runtime_init", error = error)
+        )
+    };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_allocator(&plan).map_err(init_error)?;
+    let runtime = build_process_runtime().map_err(init_error)?;
+    let plan = bind_pricing(plan, &runtime);
+    execute(plan, &runtime)
 }
 
 fn load_settings_language() -> std::result::Result<Option<i18n::Language>, CliFailure> {

@@ -12,11 +12,10 @@ const TIERED_PRICING_THRESHOLD_200K_TOKENS: f64 = 200_000.0;
 const TIERED_PRICING_THRESHOLD_256K_TOKENS: f64 = 256_000.0;
 const TIERED_PRICING_THRESHOLD_272K_TOKENS: f64 = 272_000.0;
 
-#[derive(Clone)]
-struct CachedResult {
-    pricing: ModelPricing,
-    pricing_source: String,
-    matched_key: String,
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LookupKey {
+    model_id: String,
+    provider_scope: Option<String>,
 }
 
 struct CatalogKey {
@@ -39,9 +38,10 @@ pub struct PricingLookup {
     openrouter_keys: Arc<[CatalogKey]>,
     models_dev_keys: Arc<[CatalogKey]>,
     order: SourceOrder,
-    lookup_cache: RwLock<HashMap<String, Option<CachedResult>>>,
+    lookup_cache: RwLock<HashMap<LookupKey, Option<LookupResult>>>,
 }
 
+#[derive(Clone)]
 pub struct LookupResult {
     pub pricing: ModelPricing,
     pub pricing_source: String,
@@ -149,42 +149,34 @@ impl PricingLookup {
         provider_id: Option<&str>,
     ) -> Option<LookupResult> {
         let provider_scope = resolved_provider_scope(provider_id, canonical_model_id);
-        let cache_key = build_lookup_cache_key(canonical_model_id, provider_scope);
-
+        // Cache only public row selection. Billing overrides precede this lookup,
+        // and request size, tier and time still apply to each usage record.
+        let key = LookupKey {
+            model_id: canonical_model_id.to_owned(),
+            provider_scope: provider_scope.map(str::to_owned),
+        };
         if let Some(cached) = self
             .lookup_cache
             .read()
-            .ok()
-            .and_then(|cache| cache.get(&cache_key).cloned())
+            .expect("pricing lookup lock poisoned")
+            .get(&key)
         {
-            return cached.map(|cached| LookupResult {
-                pricing: cached.pricing,
-                pricing_source: cached.pricing_source,
-                matched_key: cached.matched_key,
-                billing_provider: None,
-            });
+            return cached.clone();
         }
 
         let result = self.lookup_canonical(canonical_model_id, None, provider_scope);
-
-        if let Ok(mut cache) = self.lookup_cache.write() {
-            if cache.len() >= MAX_LOOKUP_CACHE_ENTRIES {
-                let evict_count = cache.len() / 4;
-                let keys_to_remove: Vec<String> = cache.keys().take(evict_count).cloned().collect();
-                for key in keys_to_remove {
-                    cache.remove(&key);
-                }
+        let mut cache = self
+            .lookup_cache
+            .write()
+            .expect("pricing lookup lock poisoned");
+        if cache.len() >= MAX_LOOKUP_CACHE_ENTRIES {
+            let evict_count = cache.len() / 4;
+            let keys_to_remove: Vec<_> = cache.keys().take(evict_count).cloned().collect();
+            for key in keys_to_remove {
+                cache.remove(&key);
             }
-            cache.insert(
-                cache_key,
-                result.as_ref().map(|result| CachedResult {
-                    pricing: result.pricing.clone(),
-                    pricing_source: result.pricing_source.clone(),
-                    matched_key: result.matched_key.clone(),
-                }),
-            );
         }
-
+        cache.insert(key, result.clone());
         result
     }
 
@@ -216,6 +208,9 @@ impl PricingLookup {
         forced_pricing_source: Option<&str>,
         provider_id: Option<&str>,
     ) -> Option<LookupResult> {
+        if forced_pricing_source.is_none() {
+            return self.lookup_canonical_with_provider(model_id, provider_id);
+        }
         let provider_scope = resolved_provider_scope(provider_id, model_id);
         self.lookup_canonical(model_id, forced_pricing_source, provider_scope)
     }
@@ -354,8 +349,9 @@ fn sorted_catalog_keys(
             .cmp(&right.raw.contains('/'))
             .then_with(|| {
                 left.raw
-                    .to_ascii_lowercase()
-                    .cmp(&right.raw.to_ascii_lowercase())
+                    .bytes()
+                    .map(|b| b.to_ascii_lowercase())
+                    .cmp(right.raw.bytes().map(|b| b.to_ascii_lowercase()))
             })
             .then_with(|| left.raw.cmp(&right.raw))
     });
@@ -570,17 +566,6 @@ fn lookup_result_if_usable(
         matched_key: matched_key.into(),
         billing_provider: None,
     })
-}
-
-fn build_lookup_cache_key(model_id: &str, provider_scope: Option<&str>) -> String {
-    match provider_scope {
-        Some(provider_scope) => format!(
-            "{}|{}",
-            provider_scope.to_ascii_lowercase(),
-            model_id.to_ascii_lowercase()
-        ),
-        None => model_id.to_ascii_lowercase(),
-    }
 }
 
 pub fn compute_cost(
