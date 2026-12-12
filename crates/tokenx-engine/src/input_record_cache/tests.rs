@@ -40,7 +40,7 @@ fn buffered_record_body_still_rejects_trailing_encoded_data() {
     std::fs::write(&path, bytes).unwrap();
     let plan = CacheReadPlan::new(input.path(), version, fingerprint);
     assert!(matches!(
-        read_shard_entry_with_plan(&path, &plan),
+        read_shard_records(&path, &plan),
         Err(CacheReadFailureReason::BodyTrailingData)
     ));
 }
@@ -273,6 +273,49 @@ fn cached_usage_record_wire_shape_excludes_runtime_cost() {
 }
 
 #[test]
+fn shard_decoding_keeps_source_order_and_interned_fields_across_buffers() {
+    let root = TempDir::new().unwrap();
+    let input = write_temp_file(b"history");
+    let version = DecoderVersion::current(DecoderId::Codex);
+    let fingerprint = InputFingerprint::from_path(input.path()).unwrap();
+    let mut cache = InputRecordShardStore::with_cache_dir(root.path());
+    let records = (1..=4096)
+        .map(|timestamp| {
+            UsageRecord::new(
+                "gpt-5",
+                "openai",
+                "session",
+                timestamp,
+                TokenBreakdown {
+                    input: timestamp,
+                    ..Default::default()
+                },
+                1.0,
+            )
+        })
+        .collect::<Vec<_>>();
+    cache
+        .write_records(
+            CacheWritePlan::new(input.path(), version, fingerprint.clone(), None),
+            &records,
+        )
+        .unwrap();
+    drop(records);
+    let plan = CacheReadPlan::new(input.path(), version, fingerprint);
+    let restored = cache.take_records(&plan).unwrap();
+    assert_eq!(restored.len(), 4096);
+    for (index, record) in restored.iter().enumerate() {
+        assert_eq!(record.timestamp, index as i64 + 1);
+        assert_eq!(record.tokens.input, record.timestamp);
+        assert_eq!(record.cost, 0.0);
+        assert!(std::sync::Arc::ptr_eq(
+            &record.session_id,
+            &restored[0].session_id
+        ));
+    }
+}
+
+#[test]
 fn one_hour_cache_creation_survives_binary_record_shards() {
     let root = TempDir::new().unwrap();
     let input = write_temp_file(b"transcript");
@@ -301,9 +344,9 @@ fn one_hour_cache_creation_survives_binary_record_shards() {
     cache.save_if_dirty().unwrap();
     let plan = CacheReadPlan::new(input.path(), version, fingerprint);
     let path = shard_path_for_test(root.path(), input.path(), version);
-    let restored = read_shard_entry_with_plan(&path, &plan).unwrap();
-    assert_eq!(restored.records[0].tokens, tokens);
-    assert_eq!(restored.records[0].cost, 0.0);
+    let restored = read_shard_records(&path, &plan).unwrap();
+    assert_eq!(restored[0].tokens, tokens);
+    assert_eq!(restored[0].cost, 0.0);
 }
 
 #[test]

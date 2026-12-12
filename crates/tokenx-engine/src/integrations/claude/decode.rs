@@ -988,6 +988,7 @@ pub(super) fn parse_claude_reader(
         .enumerate()
         .filter_map(|(index, record)| record.dedup_key.map(|key| (key, index)))
         .collect();
+    let mut buffers = simd_json::Buffers::new(4096);
     let mut buffer = Vec::with_capacity(4096);
     let mut line = String::with_capacity(4096);
     let mut ends_with_newline = consumed_offset > 0;
@@ -1033,7 +1034,10 @@ pub(super) fn parse_claude_reader(
 
         buffer.clear();
         buffer.extend_from_slice(trimmed.as_bytes());
-        let entry = match simd_json::from_slice::<ClaudeEntry>(&mut buffer) {
+        let entry = match simd_json::serde::from_slice_with_buffers::<ClaudeEntry>(
+            &mut buffer,
+            &mut buffers,
+        ) {
             Ok(entry) => entry,
             Err(source) => {
                 if super::cost_state::is_snapshot(trimmed) {

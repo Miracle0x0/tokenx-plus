@@ -13,6 +13,7 @@ use crate::TokenBreakdown;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 #[cfg(test)]
@@ -292,8 +293,8 @@ pub(crate) struct CodexParseState {
 
 /// A record can append settlements before its final validation. Roll those
 /// appends back by length instead of copying the session's entire history.
-/// Removing a historical signature or inserting a response identity commits
-/// the record and must release this checkpoint first.
+/// A validated response releases this checkpoint before inserting its identity.
+/// Confirmed historical signatures are removed only at the end of the read.
 struct RecordCheckpoint {
     state: CodexParseState,
     settled_len: usize,
@@ -337,6 +338,86 @@ impl ResponseSignature {
         self.usage.input == usage.input
             && self.usage.output == usage.output
             && self.same_context(turn, model)
+    }
+}
+
+// Only late counters need an index. Build queues lazily for the turn/model
+// evidence actually supplied, preserving the first compatible settlement.
+// Indices stay stable until the history is compacted once at the end of a read.
+#[derive(Default)]
+struct LateCounters {
+    contexts: HashMap<(bool, bool), SettlementQueues>,
+    consumed: Vec<bool>,
+}
+
+#[derive(Default)]
+struct SettlementQueues {
+    indexed: usize,
+    positions: HashMap<CounterKey, VecDeque<usize>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct CounterKey {
+    input: i64,
+    output: i64,
+    turn: Option<String>,
+    model: Option<String>,
+}
+
+impl LateCounters {
+    fn confirm(
+        &mut self,
+        history: &[ResponseSignature],
+        usage: CodexTotals,
+        turn: Option<&str>,
+        model: Option<&str>,
+    ) -> bool {
+        if history.is_empty() {
+            return false;
+        }
+        let queues = self
+            .contexts
+            .entry((turn.is_some(), model.is_some()))
+            .or_default();
+        self.consumed.resize(history.len(), false);
+        for (index, signature) in history.iter().enumerate().skip(queues.indexed) {
+            let key = CounterKey {
+                input: signature.usage.input,
+                output: signature.usage.output,
+                turn: turn.and(signature.turn_id.as_ref()).cloned(),
+                model: model.map(|_| signature.model.clone()),
+            };
+            queues.positions.entry(key).or_default().push_back(index);
+        }
+        queues.indexed = history.len();
+        let mut key = CounterKey {
+            input: usage.input,
+            output: usage.output,
+            turn: turn.map(str::to_owned),
+            model: model.map(str::to_owned),
+        };
+        let mut first = |key: &CounterKey| {
+            let queue = queues.positions.get_mut(key)?;
+            while queue.front().is_some_and(|&index| self.consumed[index]) {
+                queue.pop_front();
+            }
+            queue.front().copied()
+        };
+        let exact = first(&key);
+        // A signature without a turn matches any explicit counter turn.
+        let unspecified = key.turn.take().and_then(|_| first(&key));
+        let Some(index) = exact.into_iter().chain(unspecified).min() else {
+            return false;
+        };
+        self.consumed[index] = true;
+        true
+    }
+
+    fn finish(self, history: &mut Vec<ResponseSignature>) {
+        if !self.consumed.is_empty() {
+            let mut consumed = self.consumed.into_iter();
+            history.retain(|_| consumed.next() != Some(true));
+        }
     }
 }
 
@@ -454,7 +535,6 @@ pub(crate) struct ParsedCodexFile {
     pub input_identity: Option<crate::input_record_cache::InputFileIdentity>,
 }
 
-#[derive(Clone)]
 struct PendingCodexMessage {
     billing_provider: crate::BillingProvider,
     service_tier: Option<String>,
@@ -577,8 +657,9 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
     cancellation: Option<&crate::engine::AcquisitionCancellation>,
 ) -> SessionParseResult<ParsedCodexFile> {
     let mut messages = Vec::with_capacity(64);
-    let mut buffer = Vec::with_capacity(4096);
-    let mut line = String::with_capacity(4096);
+    let mut buffers = simd_json::Buffers::new(4096);
+    let mut line = Vec::with_capacity(4096);
+    let mut late_counters = LateCounters::default();
     let mut consumed_offset = start_offset;
     let mut pending_model_messages = Vec::new();
     let mut rejections = RejectionSummary::default();
@@ -593,7 +674,7 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
             break;
         }
         line.clear();
-        let bytes_read = match reader.read_line(&mut line) {
+        let bytes_read = match reader.read_until(b'\n', &mut line) {
             Ok(bytes_read) => bytes_read,
             Err(source) => {
                 let error = SessionParseError::new("read Codex JSONL line", source);
@@ -604,6 +685,14 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
         if bytes_read == 0 {
             break;
         }
+        let text = match std::str::from_utf8(&line) {
+            Ok(text) => text,
+            Err(source) => {
+                let error = SessionParseError::new("read Codex JSONL line", source);
+                interrupted = Some(InputFailure::from(&error));
+                break;
+            }
+        };
         let Some(updated_offset) = consumed_offset.checked_add(bytes_read as u64) else {
             let error = SessionParseError::invalid(
                 "track Codex JSONL input offset",
@@ -614,8 +703,29 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
         };
         consumed_offset = updated_offset;
 
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        let start = text.len() - text.trim_start().len();
+        let end = text.trim_end().len();
+        if start >= end {
+            continue;
+        }
+
+        let (entry, entry_decode_error) = match simd_json::Deserializer::from_slice_with_buffers(
+            &mut line[start..end],
+            &mut buffers,
+        ) {
+            Ok(mut parser) => match CodexEntry::deserialize(&mut parser) {
+                Ok(entry) => (Some(entry), None),
+                Err(error) => (None, Some((error, Some(parser)))),
+            },
+            Err(error) => (None, Some((error, None))),
+        };
+        // Ordinary transcript bodies do not mutate the accounting state.
+        // An unresolved counter must still observe the next record boundary.
+        if pending_model_messages.is_empty()
+            && entry.as_ref().is_some_and(|entry| {
+                entry.entry_type != "compacted" && !is_state_entry(&entry.entry_type)
+            })
+        {
             continue;
         }
 
@@ -624,14 +734,12 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
         // or provisional message into later records.
         let state_before = RecordCheckpoint::capture(&mut state);
         let messages_len_before = messages.len();
-        let pending_before = pending_model_messages.clone();
 
         macro_rules! reject_record {
             ($reason:expr) => {{
                 let reason = $reason;
                 state_before.restore(&mut state);
                 messages.truncate(messages_len_before);
-                pending_model_messages = pending_before.clone();
                 rejections.record(reason);
                 continue 'records;
             }};
@@ -643,7 +751,6 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
                 let error = $error;
                 state_before.restore(&mut state);
                 messages.truncate(messages_len_before);
-                pending_model_messages = pending_before.clone();
                 rejections.record(reason);
                 interrupted = Some(InputFailure::from(&error));
                 break 'records;
@@ -651,12 +758,6 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
         }
 
         let mut handled = false;
-        buffer.clear();
-        buffer.extend_from_slice(trimmed.as_bytes());
-        let (entry, entry_decode_error) = match simd_json::from_slice::<CodexEntry>(&mut buffer) {
-            Ok(entry) => (Some(entry), None),
-            Err(error) => (None, Some(error)),
-        };
         if let Some(entry) = entry {
             if entry.entry_type == "compacted" && !state.forked_child_waiting_for_turn_context {
                 if let Some(pending) = &mut state.pending_response {
@@ -947,15 +1048,6 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
                                 .map(|p| p.signature.model.clone())
                         })
                         .or_else(|| state.current_model.clone());
-                    if let Some(ref model) = model {
-                        state.current_model = Some(model.clone());
-                        flush_pending_model_messages(
-                            &mut pending_model_messages,
-                            &mut messages,
-                            model,
-                        );
-                    }
-
                     // Use last_token_usage as the primary increment basis.
                     // Upstream totals are mutable snapshots (compaction, context-window
                     // capping can rewrite them), so we only use total_token_usage for
@@ -975,6 +1067,17 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
                         Ok(usage) => usage,
                         Err(_) => reject_record!(RecordRejectionReason::MalformedRecord),
                     };
+
+                    // Drain only after recoverable validation. Rejected rows leave
+                    // the queue untouched; a later interruption ends this read.
+                    if let Some(ref model) = model {
+                        state.current_model = Some(model.clone());
+                        flush_pending_model_messages(
+                            &mut pending_model_messages,
+                            &mut messages,
+                            model,
+                        );
+                    }
 
                     // Forked child logs can replay more than one parent
                     // token_count row after the first child turn_context,
@@ -1050,15 +1153,12 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
                             .pending_response
                             .take()
                             .and_then(|p| p.record.service_tier);
-                    } else if let Some(index) = state.settled_responses.iter().position(|p| {
-                        p.matches(
-                            last_usage,
-                            payload.turn_id.as_deref(),
-                            event_model.as_deref(),
-                        )
-                    }) {
-                        drop(state_before);
-                        state.settled_responses.remove(index);
+                    } else if late_counters.confirm(
+                        &state.settled_responses,
+                        last_usage,
+                        payload.turn_id.as_deref(),
+                        event_model.as_deref(),
+                    ) {
                         continue;
                     } else if state.pending_response.as_ref().is_some_and(|p| {
                         p.after_compacted
@@ -1163,32 +1263,33 @@ fn parse_codex_reader<R: BufRead + ?Sized>(
             );
         }
 
-        if state.forked_child_waiting_for_turn_context {
-            let mut json_probe = trimmed.as_bytes().to_vec();
-            if simd_json::from_slice::<Value>(&mut json_probe).is_ok() {
-                continue;
-            }
-        }
-
-        if let Some(source) = entry_decode_error {
+        if let Some((source, decoder)) = entry_decode_error {
             let error = SessionParseError::new("decode Codex JSONL entry", source);
-            let mut json_probe = trimmed.as_bytes().to_vec();
-            let value = match simd_json::from_slice::<Value>(&mut json_probe) {
+            let Some(mut decoder) = decoder else {
+                interrupt_on_record!(RecordRejectionReason::MalformedRecord, error);
+            };
+            // Syntax is already validated. Revisit the tape only to classify
+            // a schema mismatch, without copying or parsing the line again.
+            decoder.restart();
+            let value = match Value::deserialize(&mut decoder) {
                 Ok(value) => value,
                 Err(_) => interrupt_on_record!(RecordRejectionReason::MalformedRecord, error),
             };
-            if codex_schema_invalid_value_may_affect_state(&value) {
+            if state.forked_child_waiting_for_turn_context {
+                continue;
+            }
+            if value
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(is_state_entry)
+            {
                 interrupt_on_record!(RecordRejectionReason::MalformedRecord, error);
             }
             reject_record!(RecordRejectionReason::MalformedRecord);
         }
-
-        let mut json_probe = trimmed.as_bytes().to_vec();
-        if simd_json::from_slice::<Value>(&mut json_probe).is_err() {
-            reject_record!(RecordRejectionReason::MalformedRecord);
-        }
     }
 
+    late_counters.finish(&mut state.settled_responses);
     if interrupted.is_none() && !pending_model_messages.is_empty() {
         let error = SessionParseError::invalid(
             "resolve Codex token-count model",
@@ -1651,20 +1752,11 @@ fn extract_model_from_info(info: &CodexInfo) -> Option<String> {
         .or(info.model_name.clone().filter(|s| !s.is_empty()))
 }
 
-fn codex_schema_invalid_value_may_affect_state(value: &Value) -> bool {
-    value
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|entry_type| {
-            matches!(
-                entry_type,
-                "session_meta"
-                    | "turn_context"
-                    | "world_state"
-                    | "event_msg"
-                    | "token_usage_record"
-            )
-        })
+fn is_state_entry(entry_type: &str) -> bool {
+    matches!(
+        entry_type,
+        "session_meta" | "turn_context" | "world_state" | "event_msg" | "token_usage_record"
+    )
 }
 
 /// Prefixes Codex prepends to context it injects as `user_message` events.

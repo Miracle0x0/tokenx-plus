@@ -309,3 +309,56 @@ fn failed_counter_rolls_back_new_settlement_and_preserves_history_for_append() {
     assert!(appended.rejections.is_empty());
     assert!(appended.state.settled_responses.is_empty());
 }
+
+#[test]
+fn late_counters_consume_the_first_compatible_signature_across_contexts() {
+    let usage = CodexTotals {
+        input: 2,
+        output: 1,
+        ..Default::default()
+    };
+    let signature = |turn: Option<&str>, model: &str| ResponseSignature {
+        usage,
+        turn_id: turn.map(str::to_owned),
+        model: model.to_owned(),
+    };
+    let mut history = vec![
+        signature(None, "first"),
+        signature(Some("t1"), "second"),
+        signature(Some("t2"), "second"),
+        signature(Some("t1"), "third"),
+    ];
+    let mut counters = LateCounters::default();
+    assert!(counters.confirm(&history, usage, Some("t1"), None));
+    assert!(!counters.confirm(&history, usage, None, Some("first")));
+    assert!(counters.confirm(&history, usage, Some("t2"), Some("second")));
+    assert!(counters.confirm(&history, usage, None, None));
+    assert!(!counters.confirm(&history, usage, Some("t1"), Some("second")));
+    history.push(signature(Some("t1"), "second"));
+    assert!(counters.confirm(&history, usage, Some("t1"), Some("second")));
+    history.push(signature(None, "last"));
+    counters.finish(&mut history);
+    assert_eq!(
+        history.iter().map(|s| s.model.as_str()).collect::<Vec<_>>(),
+        ["third", "last"]
+    );
+}
+
+#[test]
+fn rejected_model_bearing_counter_keeps_earlier_unresolved_usage() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for i in 1..=256 {
+        writeln!(file, "{}", count(usage(i, i), usage(1, 1))).unwrap();
+    }
+    let mut bad = count(usage(257, 257), usage(-1, 1));
+    bad["payload"]["model"] = json!("invalid-model");
+    writeln!(file, "{bad}").unwrap();
+    writeln!(file, "{}", entry("turn_context", json!({"model":"gpt-5"}))).unwrap();
+    let parsed = parse(file.path());
+    assert_eq!(parsed.rejections.total(), 1);
+    assert_eq!(total(&parsed), 512);
+    assert!(parsed
+        .messages
+        .iter()
+        .all(|msg| msg.model_id.as_ref() == "gpt-5"));
+}

@@ -9,7 +9,7 @@ use super::plan::{
 use super::wire::cache_dir;
 use super::wire::{
     ensure_cache_dir, initialize_input_record_shards, meta_from_entry, meta_from_header,
-    read_shard_entry_with_plan, read_shard_header, shard_path_for_input_key, write_shard_borrowed,
+    read_shard_header, read_shard_records, shard_path_for_input_key, write_shard_borrowed,
     write_shard_entry,
 };
 use crate::records::UsageRecord;
@@ -192,7 +192,7 @@ impl InputRecordShardStore {
             return Err(error);
         }
         let shard_path = shard_path_for_input_key(&self.cache_dir, &key);
-        if let Err(source) = write_shard_borrowed(&self.cache_dir, &plan, records) {
+        if let Err(source) = write_shard_borrowed(&self.cache_dir, plan, records) {
             let error = InputRecordCacheError::io(
                 "atomically write input-record cache shard",
                 &shard_path,
@@ -261,8 +261,8 @@ impl InputRecordShardStore {
         }
 
         let shard_path = shard_path_for_input_key(&self.cache_dir, &key);
-        let entry = match read_shard_entry_with_plan(&shard_path, plan) {
-            Ok(entry) => entry,
+        let records = match read_shard_records(&shard_path, plan) {
+            Ok(records) => records,
             Err(reason) => {
                 if reason.preserves_shard_until_replacement() {
                     self.protect(&key);
@@ -279,7 +279,7 @@ impl InputRecordShardStore {
             }
         };
         self.taken_paths.insert(key);
-        Ok(entry.records)
+        Ok(records)
     }
 
     pub(crate) fn remove(&mut self, path: &Path, decoder_version: DecoderVersion) {

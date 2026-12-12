@@ -90,7 +90,7 @@ impl IntegrationDriver for Driver {
                         decode::parse_codex_archive(path, Some(ctx.cancellation()))
                     });
                 }
-                let unit_identity = unit.clone();
+                let unit_identity = (*unit).clone();
                 match load_or_parse_codex_unit(unit, Some(ctx.cancellation())) {
                     Ok(parsed) => parsed,
                     Err(source) => ParsedUnit::unavailable(
@@ -507,14 +507,14 @@ fn load_or_parse_codex_unit(
             return reparse_from_start(true);
         }
 
-        if let Some(codex_incremental) = cached.codex_incremental.as_ref() {
+        if let Some(codex_incremental) = cached.codex_incremental {
             if snapshot.primary_size().is_some_and(|size| {
                 size > codex_incremental.consumed_offset && codex_incremental.ends_with_newline
             }) {
                 let parsed = decode::parse_codex_file_incremental_verified_with_cancellation(
                     &path,
                     codex_incremental.consumed_offset,
-                    codex_incremental.state.clone(),
+                    codex_incremental.state,
                     codex_incremental.prefix_hash,
                     cancellation,
                 )?;

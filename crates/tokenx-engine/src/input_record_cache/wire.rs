@@ -15,6 +15,7 @@ use super::{
 use crate::records::{intern, UsageRecord};
 use crate::TokenBreakdown;
 use bincode::Options;
+use serde::de::{SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -238,7 +239,32 @@ impl Serialize for BorrowedCachedRecords<'_> {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CachedShardBody {
-    pub(super) records: Vec<CachedUsageRecord>,
+    #[serde(deserialize_with = "decode_records")]
+    pub(super) records: Vec<UsageRecord>,
+}
+
+// Convert one wire record at a time. A length from the shard is not an
+// allocation authority, so grow the result only as records are decoded.
+fn decode_records<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<UsageRecord>, D::Error> {
+    struct Records;
+    impl<'de> Visitor<'de> for Records {
+        type Value = Vec<UsageRecord>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached usage records")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut records = Vec::new();
+            while let Some(record) = seq.next_element::<CachedUsageRecord>()? {
+                records.push(UsageRecord::from(record));
+            }
+            Ok(records)
+        }
+    }
+    deserializer.deserialize_seq(Records)
 }
 
 #[derive(Serialize)]
@@ -446,15 +472,15 @@ pub(super) fn hex_sha256(bytes: &[u8; 32]) -> String {
     out
 }
 
-pub(super) fn header_from_plan(plan: &CacheWritePlan, record_count: usize) -> CachedShardHeader {
+fn header_from_plan(plan: CacheWritePlan, record_count: usize) -> CachedShardHeader {
     CachedShardHeader {
         decoder_version: plan.decoder_version,
-        path: plan.path.clone(),
-        fingerprint: plan.fingerprint.clone(),
-        codex_incremental: plan.codex_incremental.clone(),
-        claude_checkpoint: plan.claude_checkpoint.clone(),
+        path: plan.path,
+        fingerprint: plan.fingerprint,
+        codex_incremental: plan.codex_incremental,
+        claude_checkpoint: plan.claude_checkpoint,
         record_count,
-        rejections: plan.rejections.clone(),
+        rejections: plan.rejections,
     }
 }
 
@@ -481,10 +507,10 @@ pub(super) fn read_shard_header(
     Ok(Some(header))
 }
 
-pub(super) fn read_shard_entry_with_plan(
+pub(super) fn read_shard_records(
     path: &Path,
     plan: &CacheReadPlan,
-) -> Result<CachedInputEntry, CacheReadFailureReason> {
+) -> Result<Vec<UsageRecord>, CacheReadFailureReason> {
     let mut file = File::open(path).map_err(|source| CacheReadFailureReason::Open { source })?;
     let metadata = file
         .metadata()
@@ -507,6 +533,10 @@ pub(super) fn read_shard_entry_with_plan(
         return Err(CacheReadFailureReason::ShardFingerprintMismatch);
     }
 
+    // The parser checkpoint may own a large response history. Only its
+    // record count is needed once the plan has been revalidated.
+    let record_count = header.record_count;
+    drop(header);
     let body_start = file
         .stream_position()
         .map_err(|source| CacheReadFailureReason::BodyRead { source })?;
@@ -528,22 +558,13 @@ pub(super) fn read_shard_entry_with_plan(
     if body_reader.limit() != 0 {
         return Err(CacheReadFailureReason::BodyTrailingData);
     }
-    if body.records.len() != header.record_count {
+    if body.records.len() != record_count {
         return Err(CacheReadFailureReason::RecordCountMismatch {
-            declared: header.record_count,
+            declared: record_count,
             actual: body.records.len(),
         });
     }
-
-    Ok(CachedInputEntry {
-        path: header.path,
-        decoder_version: header.decoder_version,
-        fingerprint: header.fingerprint,
-        records: body.records.into_iter().map(UsageRecord::from).collect(),
-        rejections: header.rejections,
-        codex_incremental: header.codex_incremental,
-        claude_checkpoint: header.claude_checkpoint,
-    })
+    Ok(body.records)
 }
 
 #[cfg(test)]
@@ -724,12 +745,12 @@ impl<W: Write> Write for ShardDigestingWriter<'_, W> {
 }
 
 pub(super) fn write_shard_entry(cache_dir: &Path, entry: &CachedInputEntry) -> std::io::Result<()> {
-    write_shard_borrowed(cache_dir, &entry.plan(), &entry.records)
+    write_shard_borrowed(cache_dir, entry.plan(), &entry.records)
 }
 
 pub(super) fn write_shard_borrowed(
     cache_dir: &Path,
-    plan: &CacheWritePlan,
+    plan: CacheWritePlan,
     records: &[UsageRecord],
 ) -> std::io::Result<()> {
     let final_path = shard_path_for_input_key(cache_dir, &plan.key());
@@ -742,6 +763,7 @@ pub(super) fn write_shard_borrowed(
     let header_bytes = bincode::options()
         .serialize(&header)
         .map_err(std::io::Error::other)?;
+    drop(header);
     let body = BorrowedCachedShardBody {
         records: BorrowedCachedRecords(records),
     };

@@ -137,8 +137,9 @@ Commit the root `THIRD_PARTY_LICENSES.html` together with the dependency change.
 Engine microbenchmarks use `codspeed-criterion-compat` and run through `.github/workflows/codspeed.yml`. The workflow authenticates with GitHub OIDC and does not require a long-lived `CODSPEED_TOKEN`.
 
 The `parsing` benchmark measures cold acquisition of synthetic Codex response
-histories at increasing lengths and DSH records with large message bodies. Each
-iteration uses a fresh record-cache directory so cache hits cannot hide decoder
+histories with and without late counters at increasing lengths, and DSH
+records with large message bodies. Each iteration uses a fresh record-cache
+directory so cache hits cannot hide decoder
 regressions. Input discovery, fixture setup, and cache and worker cleanup are
 outside the timed build. Run it locally with
 `cargo bench --locked -p tokenx-engine --bench parsing`.

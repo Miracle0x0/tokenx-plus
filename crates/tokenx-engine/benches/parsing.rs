@@ -29,7 +29,7 @@ fn engine(home: &TempDir, cache: &TempDir, client: ClientId) -> AcquisitionEngin
     AcquisitionEngine::new(config, pricing, cache.path().to_owned()).unwrap()
 }
 
-fn codex_home(responses: usize) -> TempDir {
+fn codex_home(responses: usize, late_counters: bool) -> TempDir {
     let home = TempDir::new().unwrap();
     let sessions = home.path().join(".codex/sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -63,6 +63,22 @@ fn codex_home(responses: usize) -> TempDir {
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}})
         )
         .unwrap();
+    }
+    if late_counters {
+        for index in 1..=responses {
+            writeln!(
+                file,
+                "{}",
+                json!({
+                    "type":"event_msg", "timestamp":"2026-10-18T00:00:00Z",
+                    "payload":{"type":"token_count","turn_id":"turn","info":{
+                        "total_token_usage":{"input_tokens":100*index,"output_tokens":20*index},
+                        "last_token_usage":{"input_tokens":100,"output_tokens":20}
+                    }}
+                })
+            )
+            .unwrap();
+        }
     }
     home
 }
@@ -124,14 +140,14 @@ fn bench_cold_build(b: &mut Bencher<'_>, home: &TempDir, client: ClientId) {
 fn parsing(c: &mut Criterion) {
     let mut group = c.benchmark_group("cold_parsing");
     for responses in [1_000, 4_000, 8_000] {
-        let home = codex_home(responses);
-        validate_fixture(&home, ClientId::Codex, responses as u64 * 120);
-        group.throughput(Throughput::Elements(responses as u64));
-        group.bench_with_input(
-            BenchmarkId::new("codex_responses", responses),
-            &home,
-            |b, home| bench_cold_build(b, home, ClientId::Codex),
-        );
+        for (name, late) in [("codex_responses", false), ("codex_late_counters", true)] {
+            let home = codex_home(responses, late);
+            validate_fixture(&home, ClientId::Codex, responses as u64 * 120);
+            group.throughput(Throughput::Elements(responses as u64));
+            group.bench_with_input(BenchmarkId::new(name, responses), &home, |b, home| {
+                bench_cold_build(b, home, ClientId::Codex)
+            });
+        }
     }
     let home = dsh_home();
     validate_fixture(&home, ClientId::Dsh, 256 * 120);

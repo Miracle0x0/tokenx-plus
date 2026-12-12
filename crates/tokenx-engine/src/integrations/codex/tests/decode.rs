@@ -364,14 +364,12 @@ fn cache_write_survives_serialized_incremental_state() {
 
 struct FailAfterFirstLine {
     inner: Cursor<Vec<u8>>,
-    fail_next_read: bool,
 }
 
 impl FailAfterFirstLine {
     fn new(contents: &str) -> Self {
         Self {
             inner: Cursor::new(contents.as_bytes().to_vec()),
-            fail_next_read: false,
         }
     }
 }
@@ -384,25 +382,17 @@ impl std::io::Read for FailAfterFirstLine {
 
 impl BufRead for FailAfterFirstLine {
     fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.inner.position() != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "synthetic line read failure",
+            ));
+        }
         self.inner.fill_buf()
     }
 
     fn consume(&mut self, amt: usize) {
         self.inner.consume(amt);
-    }
-
-    fn read_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
-        if self.fail_next_read {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "synthetic line decode failure",
-            ));
-        }
-        let bytes_read = self.inner.read_line(buf)?;
-        if bytes_read > 0 {
-            self.fail_next_read = true;
-        }
-        Ok(bytes_read)
     }
 }
 
