@@ -51,8 +51,7 @@ use crate::input_health::{
 #[cfg(test)]
 use crate::input_record_cache::DecoderId;
 use crate::{
-    input_record_cache, pricing, records::UsageRecord, scanner, AttributedUsageRecord,
-    ClientUniverse,
+    input_record_cache, records::UsageRecord, scanner, AttributedUsageRecord, ClientUniverse,
 };
 
 pub(crate) use decoder::{CopilotWorkspaceScope, DecoderKind};
@@ -997,8 +996,8 @@ impl ParsedBatchInput {
 pub(crate) fn run_prepared_integrations(
     prepared: Vec<PreparedIntegrationInputs>,
     input_cache: &mut input_record_cache::InputRecordShardStore,
-    pricing: Option<&pricing::PricingService>,
-    calendar: crate::CalendarContext,
+    pricing: crate::finalization::RecordPricing<'_>,
+    calendar: &crate::CalendarContext,
     sink: &mut dyn AttributedUsageSink,
     model_mappings: &crate::ModelMappings,
     cancellation: &crate::engine::AcquisitionCancellation,

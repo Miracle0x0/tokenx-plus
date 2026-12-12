@@ -87,7 +87,7 @@ fn fold_prepared_local_inputs_with_pricing_with_cancellation(
         input_footprint,
         mut health,
         input_cache_dir,
-        ..
+        date_range,
     } = prepared;
     let mut input_cache = match input_record_cache::InputRecordShardStore::open(&input_cache_dir) {
         Ok(cache) => cache,
@@ -100,8 +100,8 @@ fn fold_prepared_local_inputs_with_pricing_with_cancellation(
     let parse_result = integrations::run_prepared_integrations(
         groups,
         &mut input_cache,
-        pricing,
-        calendar,
+        crate::finalization::RecordPricing::new(pricing, &date_range, &calendar),
+        &calendar,
         sink,
         model_mappings,
         cancellation,

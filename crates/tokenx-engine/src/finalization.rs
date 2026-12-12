@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::records::UsageRecord;
 use crate::{
-    input_health, model_aliases, pricing, provider_identity, records, ModelMappings, TokenBreakdown,
+    input_health, model_aliases, pricing, provider_identity, records, CalendarContext, DateRange,
+    ModelMappings, TokenBreakdown,
 };
 
 #[cfg(test)]
@@ -168,9 +169,55 @@ pub(crate) fn retain_source_eligible_messages<M: AsMut<records::UsageRecord>>(
     rejections
 }
 
+/// The fold still canonicalizes and deduplicates every eligible identity.
+/// Only the accumulator discards out-of-range records, after all input-wide
+/// health and attribution decisions have been made.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordPricing<'a> {
+    service: Option<&'a pricing::PricingService>,
+    dates: Option<(&'a DateRange, &'a CalendarContext)>,
+}
+
+impl<'a> RecordPricing<'a> {
+    pub(crate) fn new(
+        service: Option<&'a pricing::PricingService>,
+        dates: &'a DateRange,
+        calendar: &'a CalendarContext,
+    ) -> Self {
+        // Eligibility already proved the timestamp and token arithmetic.
+        // Only an overflowing price could still reject an out-of-range row.
+        let restrict = !dates.is_unfiltered()
+            && service.is_some_and(pricing::PricingService::costs_always_finite);
+        Self {
+            service,
+            dates: restrict.then_some((dates, calendar)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all(service: Option<&'a pricing::PricingService>) -> Self {
+        Self {
+            service,
+            dates: None,
+        }
+    }
+
+    fn for_timestamp(self, timestamp: i64) -> Option<&'a pricing::PricingService> {
+        if let Some((dates, calendar)) = self.dates {
+            if !calendar
+                .local_date_and_hour(timestamp)
+                .is_some_and(|(date, _)| dates.contains(date))
+            {
+                return None;
+            }
+        }
+        self.service
+    }
+}
+
 pub(crate) fn price_source_eligible_messages<M: AsMut<records::UsageRecord>>(
     messages: &mut Vec<M>,
-    pricing: Option<&pricing::PricingService>,
+    pricing: RecordPricing<'_>,
     model_mappings: &ModelMappings,
 ) -> input_health::RejectionSummary {
     let mut model_cache = HashMap::new();
@@ -180,7 +227,9 @@ pub(crate) fn price_source_eligible_messages<M: AsMut<records::UsageRecord>>(
         let message = message.as_mut();
         canonicalize_message_model(message, &mut model_cache, model_mappings);
         refresh_derived_message_fields(message);
-        if let Err(error) = apply_canonical_token_pricing(message, pricing) {
+        if let Err(error) =
+            apply_canonical_token_pricing(message, pricing.for_timestamp(message.timestamp))
+        {
             match error {
                 pricing::PricingComputationError::UnsupportedServiceTier { .. }
                 | pricing::PricingComputationError::MissingServiceTierRate { .. }

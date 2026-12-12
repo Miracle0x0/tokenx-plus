@@ -279,6 +279,14 @@ impl PricingService {
         }
     }
 
+    pub(crate) fn costs_always_finite(&self) -> bool {
+        self.lookup
+            .prices()
+            .chain(self.custom.entries().map(|(_, price)| price))
+            .chain(self.custom.scoped_entries().map(|(_, _, price)| price))
+            .all(lookup::costs_always_finite)
+    }
+
     // @keep: the retain logic is non-trivial (lowercase + prefix match); this doc
     // explains *why* these entries are dropped, not just *what* the code does.
     /// Filter out LiteLLM entries from subscription-based providers (e.g. github_copilot/)
