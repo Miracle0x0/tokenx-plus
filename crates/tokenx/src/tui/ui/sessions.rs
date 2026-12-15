@@ -38,6 +38,7 @@ enum ClientColumn {
     Total,
     Workspaces,
     Duration,
+    CacheRate,
     Active,
     Space,
 }
@@ -72,6 +73,7 @@ fn client_table_layout(
             ResponsiveColumn::fixed_required(ClientColumn::Main, 10, 6),
             ResponsiveColumn::fixed_required(ClientColumn::Total, 20, 6),
             ResponsiveColumn::fixed_optional(ClientColumn::Duration, 10, 35, 12),
+            ResponsiveColumn::fixed_optional(ClientColumn::CacheRate, 15, 36, 6),
             ResponsiveColumn::fixed_optional(ClientColumn::Space, 20, 50, 10),
             ResponsiveColumn::fixed_optional(ClientColumn::Active, 30, 40, 12),
             ResponsiveColumn::fixed_optional(ClientColumn::Workspaces, 40, 30, 10),
@@ -136,6 +138,7 @@ fn client_column_label(column: ClientColumn) -> std::borrow::Cow<'static, str> {
         ClientColumn::Total => rust_i18n::t!("tui.ui.sessions.header.total"),
         ClientColumn::Workspaces => rust_i18n::t!("tui.ui.sessions.header.workspaces"),
         ClientColumn::Duration => rust_i18n::t!("tui.ui.sessions.header.duration"),
+        ClientColumn::CacheRate => rust_i18n::t!("tui.ui.sessions.header.cache_rate"),
         ClientColumn::Active => rust_i18n::t!("tui.ui.sessions.header.active"),
         ClientColumn::Space => rust_i18n::t!("tui.ui.sessions.header.space"),
     }
@@ -259,9 +262,17 @@ fn render_clients(
                         ClientColumn::Workspaces => {
                             right_aligned_cell(row.workspace_count.to_string(), width)
                         }
+                        ClientColumn::Duration if row.session_count == 0 => {
+                            right_aligned_cell("-", width)
+                        }
                         ClientColumn::Duration => {
                             right_aligned_cell(format_duration(row.duration_seconds), width)
                         }
+                        ClientColumn::CacheRate => right_aligned_cell(
+                            row.cache_rate
+                                .map_or_else(|| "-".to_owned(), |rate| rate.to_string()),
+                            width,
+                        ),
                         ClientColumn::Active => right_aligned_cell(
                             format_timestamp(row.last_seen, app.calendar_context()),
                             width,
@@ -687,6 +698,7 @@ mod tests {
                 ClientColumn::Total,
                 ClientColumn::Workspaces,
                 ClientColumn::Duration,
+                ClientColumn::CacheRate,
                 ClientColumn::Active,
                 ClientColumn::Space,
             ]

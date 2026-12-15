@@ -9,6 +9,7 @@ tui:
         total: "Total"
         workspaces: "Workspaces"
         duration: "Duration"
+        cache_rate: "Cache"
         active: "Active"
         space: "Space"
         session: "  Session"

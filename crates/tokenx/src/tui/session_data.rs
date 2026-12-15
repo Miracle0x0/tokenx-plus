@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub(crate) use tokenx_engine::SessionUsage as SessionEntry;
 use tokenx_engine::{ClientId, InputFootprint};
 
+use super::data::CacheRate;
 use crate::terminal_text::{width, width_u16};
 
 static NEXT_SNAPSHOT_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -16,8 +17,20 @@ pub(crate) struct ClientSummary {
     pub session_count: usize,
     pub workspace_count: usize,
     pub duration_seconds: i64,
+    pub cache_rate: Option<CacheRate>,
     pub last_seen: i64,
     pub space_bytes: u64,
+}
+
+#[derive(Default)]
+struct ClientTotals {
+    session_count: usize,
+    main_session_count: usize,
+    workspaces: BTreeSet<Arc<str>>,
+    duration_seconds: i64,
+    last_seen: i64,
+    cache_read: u64,
+    total_input: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,8 +66,7 @@ impl SessionSnapshot {
         input_footprint: &InputFootprint,
     ) -> Self {
         let sessions = sessions.into();
-        let mut summaries =
-            BTreeMap::<ClientId, (usize, usize, BTreeSet<Arc<str>>, i64, i64)>::new();
+        let mut summaries = BTreeMap::<ClientId, ClientTotals>::new();
         let mut session_indices_by_client = BTreeMap::<ClientId, Vec<usize>>::new();
         let mut display_widths_by_client = BTreeMap::<ClientId, SessionDisplayWidths>::new();
 
@@ -75,12 +87,10 @@ impl SessionSnapshot {
             widths.models = widths
                 .models
                 .max(models_display_width(session.models.iter()));
-            let entry = summaries
-                .entry(session.client)
-                .or_insert_with(|| (0, 0, BTreeSet::new(), 0, 0));
-            entry.0 = entry.0.saturating_add(1);
+            let entry = summaries.entry(session.client).or_default();
+            entry.session_count += 1;
             if session.is_main_session {
-                entry.1 = entry.1.saturating_add(1);
+                entry.main_session_count += 1;
             }
             if let Some(workspace) = session
                 .workspace_key
@@ -93,36 +103,37 @@ impl SessionSnapshot {
                         .filter(|workspace| !workspace.is_empty())
                 })
             {
-                entry.2.insert(Arc::clone(workspace));
+                entry.workspaces.insert(Arc::clone(workspace));
             }
-            entry.3 = entry.3.max(session.last_seen);
-            entry.4 += session.last_seen - session.first_seen;
+            entry.last_seen = entry.last_seen.max(session.last_seen);
+            entry.duration_seconds += session.last_seen - session.first_seen;
+            let tokens = &session.tokens;
+            entry.total_input = entry
+                .total_input
+                .checked_add(tokens.input)
+                .and_then(|total| total.checked_add(tokens.cache_read))
+                .and_then(|total| total.checked_add(tokens.cache_write))
+                .expect("client session input tokens exceed u64::MAX");
+            entry.cache_read += tokens.cache_read;
         }
 
         for (client, _) in input_footprint.iter() {
-            summaries
-                .entry(client)
-                .or_insert_with(|| (0, 0, BTreeSet::new(), 0, 0));
+            summaries.entry(client).or_default();
         }
 
         let client_summaries = summaries
             .into_iter()
-            .map(
-                |(
-                    client,
-                    (session_count, main_session_count, workspaces, last_seen, duration_seconds),
-                )| {
-                    ClientSummary {
-                        space_bytes: input_footprint.bytes_for(client),
-                        client,
-                        main_session_count,
-                        session_count,
-                        workspace_count: workspaces.len(),
-                        duration_seconds,
-                        last_seen,
-                    }
-                },
-            )
+            .map(|(client, totals)| ClientSummary {
+                client,
+                main_session_count: totals.main_session_count,
+                session_count: totals.session_count,
+                workspace_count: totals.workspaces.len(),
+                duration_seconds: totals.duration_seconds,
+                cache_rate: (totals.total_input > 0)
+                    .then(|| CacheRate::from_tokens(totals.cache_read, totals.total_input)),
+                last_seen: totals.last_seen,
+                space_bytes: input_footprint.bytes_for(client),
+            })
             .collect();
 
         Self {
@@ -294,6 +305,7 @@ mod tests {
             .expect("opencode summary should be present");
         assert_eq!(opencode.workspace_count, 1);
         assert_eq!(opencode.duration_seconds, 0);
+        assert_eq!(opencode.cache_rate, None);
 
         let claude = snapshot
             .client_summaries()
@@ -304,6 +316,7 @@ mod tests {
         assert_eq!(claude.main_session_count, 0);
         assert_eq!(claude.workspace_count, 0);
         assert_eq!(claude.duration_seconds, 0);
+        assert_eq!(claude.cache_rate, None);
         assert_eq!(claude.last_seen, 0);
         assert_eq!(claude.space_bytes, 7);
 
@@ -314,6 +327,30 @@ mod tests {
             .sum::<u64>();
         assert_eq!(input_footprint.total_bytes().unwrap(), client_total);
         assert_eq!(client_total, 148);
+    }
+
+    #[test]
+    fn cache_rate_weights_main_and_child_sessions_by_input_tokens_per_client() {
+        let mut main = session(ClientId::Codex, "main", true, None, None, 10);
+        main.tokens.input = 1;
+        main.tokens.cache_read = 9;
+        main.tokens.output = 50;
+        let mut child = session(ClientId::Codex, "child", false, None, None, 20);
+        child.tokens.input = 80;
+        child.tokens.cache_write = 10;
+        child.tokens.reasoning = 30;
+        let mut uncached = session(ClientId::Claude, "uncached", true, None, None, 30);
+        uncached.tokens.input = 100;
+
+        let snapshot =
+            SessionSnapshot::new(vec![main, child, uncached], &InputFootprint::default());
+        let rates = snapshot
+            .client_summaries()
+            .iter()
+            .map(|row| (row.client, row.cache_rate.unwrap().to_string()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(rates[&ClientId::Codex], "9.0%");
+        assert_eq!(rates[&ClientId::Claude], "0.0%");
     }
 
     #[test]

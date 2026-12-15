@@ -6,7 +6,7 @@ use super::{UsageProjection, UsageTokenBreakdown};
 use crate::tui::model_family::ModelFamily;
 use tokenx_engine::ClientId;
 
-/// Cache-token share rounded to the one decimal place shown by Overview.
+/// Cache-token share rounded to one decimal place for display.
 ///
 /// Keeping the displayed precision in the value makes tier checks and text
 /// rendering use the same user-visible number at threshold boundaries.

@@ -9,6 +9,7 @@ tui:
         total: "总计"
         workspaces: "工作区"
         duration: "时长"
+        cache_rate: "缓存"
         active: "活跃时间"
         space: "空间"
         session: "  会话"

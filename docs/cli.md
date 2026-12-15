@@ -78,9 +78,12 @@ Monthly, Weekly, Daily, Hourly, Stats, Agents, and Sessions are intentionally
 TUI-only. Their richer interactions and cross-tab state are not duplicated in
 parallel CLI projection implementations.
 
-Sessions shows Duration as the last usage-record timestamp minus the first
-within the selected date range. Each client row sums its session durations;
-session details show the individual spans, including idle time.
+In Sessions, Duration spans the first and last usage records in the selected
+date range, including idle time. Each client row sums its session durations
+and shows `-` when there are no sessions. Cache shows the percentage of input
+tokens served from cache across all of the client's sessions. It divides
+cache reads by the sum of uncached input, cache reads, and cache writes,
+and shows `-` when there are no input tokens.
 
 The Subscription tab is the interactive plan and quota surface. Open it
 with `tokenx tui --tab subscription`.

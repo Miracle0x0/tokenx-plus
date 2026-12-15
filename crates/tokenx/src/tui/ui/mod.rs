@@ -819,13 +819,39 @@ mod tests {
 
         let screen = render_screen(&mut app, 120, 30).join("\n");
 
-        assert!(screen.contains("Junie"), "{screen}");
+        let table = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            table.contains("Workspaces Duration Cache Active"),
+            "{screen}"
+        );
+        assert!(table.contains("Junie 0 0 0 - -"), "{screen}");
         assert!(
             !screen.contains("No sessions in the current view"),
             "{screen}"
         );
         assert!(!screen.contains("enter:sessions"), "{screen}");
         assert!(screen.contains("1 clients · 0 sessions"), "{screen}");
+    }
+
+    #[test]
+    fn sessions_show_zero_duration_and_full_cache_for_a_single_cached_record() {
+        let mut app = make_app();
+        let mut session = tokenx_engine::SessionUsage::new(ClientId::Junie, "single");
+        session.is_main_session = true;
+        session.first_seen = 100;
+        session.last_seen = 100;
+        session.tokens.cache_read = 10;
+        app.install_generation_fixture(
+            FrozenUsageIndex::default(),
+            vec![session],
+            tokenx_engine::InputFootprint::default(),
+        );
+        app.set_selected_clients_for_test([ClientId::Junie].into_iter().collect());
+        app.current_tab = Tab::Sessions;
+
+        let screen = render_screen(&mut app, 120, 30).join("\n");
+        let table = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(table.contains("Junie 1 1 0 0s 100.0%"), "{screen}");
     }
 
     #[test]
