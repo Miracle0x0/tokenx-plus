@@ -5402,6 +5402,32 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
 
 #[test]
 #[serial_test::serial]
+fn antigravity_closed_wal_database_is_healthy_on_first_scan_and_refresh() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = HomeEnvGuard::set(home.path());
+    let db = home
+        .path()
+        .join(".gemini/antigravity-cli/conversations/session.db");
+    write_antigravity_turn_fixture(&db);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    let wal = db.with_extension("db-wal");
+    assert!(!wal.exists());
+
+    for _ in 0..2 {
+        let (engine, sources) = prepare_generation_sources(home.path(), &["antigravity"]);
+        let generation = engine.build(sources).unwrap();
+        assert_eq!(generation.sessions().len(), 1);
+        assert_eq!(generation.sessions()[0].tokens.total(), 57);
+        assert!(generation.health().complete(), "{:?}", generation.health());
+        assert_eq!(generation.health().clean_inputs, 1);
+    }
+}
+
+#[test]
+#[serial_test::serial]
 fn antigravity_child_sessions_refresh_agent_attribution_without_adding_usage() {
     use serde_json::json;
     let home = tempfile::tempdir().unwrap();

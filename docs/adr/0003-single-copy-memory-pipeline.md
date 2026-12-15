@@ -108,8 +108,10 @@ match, the body may be loaded without reading or hashing authoritative input
 bytes. Ordinary and related-input fingerprints are the metadata stamp itself:
 a changed stamp requires a parse, but a cold miss does not first SHA-256 the
 input and then make the parser read it again. A cold or invalidated parse may
-publish a shard only when a post-parse snapshot still matches the prepared
-snapshot.
+publish a shard only when the post-parse snapshot exactly matches the prepared
+snapshot. A read-only SQLite connection can create a zero-byte WAL. When that
+creation is the only change, the scan remains complete and shard publication
+waits for a scan with matching snapshots.
 
 Each inventory has one versioned SHA-256 `SourceFingerprint` over canonical
 clients, integration and unit order, decoder/unit identity, and every declared

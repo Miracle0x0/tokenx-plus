@@ -116,7 +116,7 @@ fn read_claims(
     let after = input.input_policy().snapshot().map_err(|error| {
         InputFailure::new("verify OpenCode ownership snapshot", error.to_string())
     })?;
-    if &after != input.snapshot() {
+    if !input.snapshot().matches_after_sqlite_read(&after) {
         return Err(InputFailure::new(
             "verify OpenCode ownership snapshot",
             "database or WAL changed after acquisition was prepared",

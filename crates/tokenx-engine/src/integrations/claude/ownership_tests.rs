@@ -97,6 +97,7 @@ fn mirrored_sessions_are_owned_by_opencode_on_cold_and_cached_claude_scans() {
     transcript(root.path(), "native", "native/subagents/agent-worker.jsonl");
     transcript(root.path(), "independent", "independent.jsonl");
     let conn = database(&db_path(root.path()));
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
     insert(&conn, "message", "assistant", &payload("native"));
     drop(conn);
 

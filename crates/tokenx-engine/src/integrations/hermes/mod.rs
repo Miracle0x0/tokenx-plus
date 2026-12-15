@@ -71,7 +71,10 @@ impl IntegrationDriver for Driver {
                     let mut scanned = decode::parse_hermes_sqlite(path)?;
                     logs::allocate(&mut scanned, &inputs, ctx.calendar());
                     match policy.snapshot() {
-                        Ok(current) if snapshot.as_ref() == Some(&current) => {}
+                        Ok(current)
+                            if snapshot.as_ref().is_some_and(|before| {
+                                before.matches_after_sqlite_read(&current)
+                            }) => {}
                         Ok(_) => {
                             scanned.interrupted = Some(crate::input_health::InputFailure::new(
                                 "verify Hermes inputs",

@@ -235,6 +235,19 @@ pub(crate) struct InputSnapshot {
 }
 
 impl InputSnapshot {
+    /// A read-only SQLite connection can create an empty WAL beside a closed
+    /// database. It contains no frames. Keep exact equality for cache identity.
+    pub(crate) fn matches_after_sqlite_read(&self, after: &Self) -> bool {
+        use InputFileSnapshot::{Absent, Present};
+
+        self == after
+            || matches!(
+                (self.files.as_slice(), after.files.as_slice()),
+                ([db, Absent, rest @ ..], [current_db, Present { size: 0, .. }, current_rest @ ..])
+                    if db == current_db && rest == current_rest
+            )
+    }
+
     pub(crate) fn primary_identity(&self) -> Option<InputFileIdentity> {
         match self.files.first() {
             Some(InputFileSnapshot::Present { identity, .. }) => Some(*identity),

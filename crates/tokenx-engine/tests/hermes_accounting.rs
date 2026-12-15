@@ -127,8 +127,13 @@ fn hermes_duplicate_database_prefers_wider_logs_only_for_equal_totals() {
     database(&root);
     logs(&root, false);
     database(&extra);
+    rusqlite::Connection::open(extra.join("state.db"))
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
     logs(&extra, true);
     let expected = acquire(home.path(), Some(&extra));
+    assert!(expected.health().complete());
     assert_eq!(totals(&expected), (190, 190.0));
     assert_eq!(expected.sessions()[0].message_count, 9);
     logs(&root, true);

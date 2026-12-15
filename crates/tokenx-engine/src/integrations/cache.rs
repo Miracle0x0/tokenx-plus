@@ -155,6 +155,31 @@ struct ScanCacheOptions {
     indexed_snapshot: Option<IndexedSnapshot>,
 }
 
+enum ScanSnapshot {
+    Unchanged,
+    EmptyWalCreated,
+}
+
+fn verify_scan_snapshot(
+    unit: &DiscoveredInput,
+    policy: &input_record_cache::InputPolicy,
+    before: &input_record_cache::InputSnapshot,
+) -> Result<ScanSnapshot, InputFailure> {
+    let after = policy.snapshot().map_err(snapshot_failure)?;
+    if before == &after {
+        Ok(ScanSnapshot::Unchanged)
+    } else if matches!(unit.fingerprint_policy, FingerprintPolicy::SqliteWithWal)
+        && before.matches_after_sqlite_read(&after)
+    {
+        Ok(ScanSnapshot::EmptyWalCreated)
+    } else {
+        Err(InputFailure::new(
+            "validate input snapshot after scan",
+            format!("{} changed while it was scanned", unit.path.display()),
+        ))
+    }
+}
+
 fn load_or_scan_unit_cacheable<F>(
     unit: ExecutionInput,
     ctx: &ParseContext,
@@ -196,14 +221,7 @@ where
         }
         if scanned.interrupted.is_none() {
             if let Some((input_policy, snapshot)) = validate_snapshot {
-                scanned.interrupted = match input_policy.snapshot() {
-                    Ok(current) if current == snapshot => None,
-                    Ok(_) => Some(InputFailure::new(
-                        "validate input snapshot after scan",
-                        format!("{} changed while it was scanned", unit.path.display()),
-                    )),
-                    Err(source) => Some(snapshot_failure(source)),
-                };
+                scanned.interrupted = verify_scan_snapshot(&unit, &input_policy, &snapshot).err();
             }
         }
         return finalize_uncached_scan(unit, scanned, ctx);
@@ -248,15 +266,8 @@ where
         Err(error) => return ParsedUnit::unavailable(unit, InputFailure::from(&error)),
     };
     let fingerprint_failed = fingerprint_failure.is_some();
-    let post_scan_snapshot_failure = match input_policy.snapshot() {
-        Ok(current) if current == snapshot => None,
-        Ok(_) => Some(InputFailure::new(
-            "validate input snapshot after scan",
-            format!("{} changed while it was scanned", unit.path.display()),
-        )),
-        Err(source) => Some(snapshot_failure(source)),
-    };
-    let input_unchanged = post_scan_snapshot_failure.is_none();
+    let post_scan = verify_scan_snapshot(&unit, &input_policy, &snapshot);
+    let input_unchanged = matches!(post_scan, Ok(ScanSnapshot::Unchanged));
     if scanned.interrupted.is_none() {
         scanned.interrupted = fingerprint_failure
             .or_else(|| {
@@ -270,7 +281,7 @@ where
                     )
                 })
             })
-            .or(post_scan_snapshot_failure);
+            .or(post_scan.err());
     }
     let complete = scanned.interrupted.is_none();
     let cacheable_output =
@@ -1584,6 +1595,57 @@ mod tests {
 
         assert!(unit.prepare_snapshot().is_err());
         assert!(!scan_called.get());
+    }
+
+    #[test]
+    fn new_empty_wal_keeps_scan_complete_but_does_not_publish_the_old_stamp() {
+        for bypass in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            std::fs::write(&path, b"database").unwrap();
+            let prepared =
+                DiscoveredInput::sqlite_with_wal(path, DecoderKind::plain(DecoderId::Zed))
+                    .prepare_snapshot()
+                    .unwrap();
+            let unit = if bypass {
+                prepared.into_bypass_execution()
+            } else {
+                prepared.into_lookup_miss()
+            };
+            let parsed = load_or_scan_unit_with(unit, &ParseContext::uncancelled(), |path| {
+                std::fs::write(path.with_extension("db-wal"), []).unwrap();
+                Ok(ScannedInput::complete(vec![scanned_message()]))
+            });
+            assert!(matches!(parsed.health.status, InputStatus::Complete));
+            assert!(parsed.cache_write.is_none());
+        }
+    }
+
+    #[test]
+    fn only_an_empty_sqlite_wal_can_appear_without_interrupting_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let wal = dir.path().join("history.db-wal");
+        std::fs::write(&path, b"database").unwrap();
+        let sqlite = execution(DiscoveredInput::sqlite_with_wal(
+            path.clone(),
+            DecoderKind::plain(DecoderId::Zed),
+        ));
+        let other = execution(plain_unit(&path, DecoderId::Kiro).with_dependency(wal.clone()));
+        let assert_partial = |unit| {
+            let parsed = load_or_scan_unit_with(unit, &ParseContext::uncancelled(), |_| {
+                Ok(ScannedInput::complete(vec![scanned_message()]))
+            });
+            assert!(matches!(parsed.health.status, InputStatus::Partial { .. }));
+            assert!(parsed.cache_write.is_none());
+        };
+
+        std::fs::write(&wal, b"new frames").unwrap();
+        assert_partial(sqlite.clone());
+        std::fs::write(&wal, []).unwrap();
+        assert_partial(other);
+        std::fs::write(&path, b"updated database").unwrap();
+        assert_partial(sqlite);
     }
 
     #[test]
