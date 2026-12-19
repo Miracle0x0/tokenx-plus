@@ -165,7 +165,7 @@ impl TuiFrame {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyModifiers;
+    use crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
 
     use super::*;
@@ -234,13 +234,28 @@ mod tests {
     }
 
     #[test]
+    fn client_picker_receives_j_and_k_as_filter_text() {
+        let mut tui = frame();
+        for letter in ['s', 'j', 'k'] {
+            tui.handle_key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE));
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        let rendered = terminal.draw(|frame| tui.render(frame)).unwrap();
+        let screen: String = rendered
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Filter: jk"));
+    }
+
+    #[test]
     fn dialog_mouse_routing_uses_the_rectangle_from_the_rendered_frame() {
         let mut tui = frame();
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-        tui.handle_key(KeyEvent::new(
-            crossterm::event::KeyCode::Char('s'),
-            KeyModifiers::NONE,
-        ));
+        tui.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
         assert!(tui.model().dialog_stack.is_active());
 
         terminal.draw(|frame| tui.render(frame)).unwrap();

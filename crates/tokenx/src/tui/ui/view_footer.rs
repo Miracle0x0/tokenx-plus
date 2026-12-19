@@ -359,7 +359,7 @@ mod tests {
         let artifacts = draw_footer(&mut terminal, &mut app, &mut state);
 
         let screen = screen_text(&terminal);
-        assert!(screen.contains("↑↓ scroll"));
+        assert!(screen.contains("↑/k ↓/j scroll"));
         assert!(screen.contains("[v:table]"));
         assert!(!screen.contains("Sort:"));
         assert!(sort_clicks(&artifacts).is_empty());
@@ -410,10 +410,11 @@ mod tests {
             assert!(help.ends_with('q'), "width {width}:\n{screen}");
             assert!(help_row.starts_with("│ ") && help_row.ends_with(" │"));
             if width == 40 {
+                assert!(help.contains("↑↓"), "width {width}:\n{screen}");
                 assert!(!help.contains("[d/t/c:sort]"), "width {width}:\n{screen}");
                 assert!(help.ends_with("…·q"), "width {width}:\n{screen}");
             } else {
-                assert!(help.contains("↑↓ scroll"), "width {width}:\n{screen}");
+                assert!(help.contains("↑/k ↓/j scroll"), "width {width}:\n{screen}");
                 assert!(help.contains("←→/tab view"), "width {width}:\n{screen}");
                 assert!(help.contains("[d/t/c:sort]"), "width {width}:\n{screen}");
                 assert!(help.contains("[enter:details]"), "width {width}:\n{screen}");

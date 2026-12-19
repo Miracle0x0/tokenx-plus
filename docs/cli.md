@@ -61,9 +61,14 @@ tokenx tui --no-spinner
 `--no-spinner` replaces the loading spinner and pond animation with a static
 loading message.
 
-Press `o` in the TUI to open the pricing-source order panel. Move the selected
-public catalog with `k/j`, press `r` to restore the default order, and press
-Enter to save and recalculate costs in the background.
+In lists, scrollable views, and the Group By picker, press `j` to move down
+or `k` to move up. The arrow keys work as usual. In the Clients picker,
+typing `j` or `k` filters client names.
+
+Press `o` to open the pricing-source order panel. Use the up and down arrows
+to select a public catalog and `j` or `k` to move it down or up in the order.
+Press `r` to restore the default order. Press Enter to save and recalculate
+costs in the background.
 
 `--tab` launches the same complete TUI and sets its initial focus. It does not
 run a hidden one-tab application. Every real TUI tab is accepted:

@@ -14,7 +14,7 @@ tui:
         title: " 分组方式 "
         current_label: "当前："
         current_suffix: "  当前"
-        hint: "↑↓ 移动 • 回车 选择 • Esc 关闭"
+        hint: "↑/k ↓/j • 回车 选择 • Esc 关闭"
         option:
           model:
             label: "模型"

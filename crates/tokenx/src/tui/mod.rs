@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn daily_profile_mouse_wheel_scrolls_without_moving_the_hidden_table() {
+    fn daily_profile_wheel_and_j_k_scroll_without_moving_the_hidden_table() {
         let mut model = app_on(Tab::Daily);
         model.install_generation_fixture(
             tokenx_engine::FrozenUsageIndex::new(),
@@ -679,10 +679,14 @@ mod tests {
         frame.handle_mouse(mouse_event(MouseEventKind::ScrollDown));
 
         assert_eq!(frame.pages().daily_profile_scroll(), 1);
+        frame.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(frame.pages().daily_profile_scroll(), 2);
+        frame.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(frame.pages().daily_profile_scroll(), 1);
         assert_eq!(
             frame.model().selected_index(),
             7,
-            "Daily Profile wheel input must not mutate the hidden Daily Table selection"
+            "Daily Profile scrolling must not mutate the hidden Daily Table selection"
         );
     }
 

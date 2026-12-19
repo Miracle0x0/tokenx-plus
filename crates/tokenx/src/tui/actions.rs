@@ -560,6 +560,9 @@ mod tests {
         );
         assert_eq!(action(Tab::Models, key(KeyCode::Char('h'))), None);
         assert_eq!(action(Tab::Overview, key(KeyCode::Char('v'))), None);
-        assert_eq!(action(Tab::Daily, key(KeyCode::Char('j'))), None);
+        assert_eq!(
+            action(Tab::Daily, key(KeyCode::Char('j'))),
+            Some(Action::Scroll)
+        );
     }
 }

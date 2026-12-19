@@ -11,6 +11,7 @@ use tokenx_engine::GroupBy;
 
 use crate::terminal_text::width;
 use crate::tui::display_labels::group_by_label;
+use crate::tui::intent::navigation_key_code;
 use crate::tui::interaction::{HitMap, InteractionOutcome, ListInteraction, MoveCommand, WrapMode};
 use crate::tui::themes::Theme;
 
@@ -241,7 +242,7 @@ impl DialogContent for GroupByPickerDialog {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> DialogResult {
-        match key.code {
+        match navigation_key_code(key) {
             KeyCode::Esc => DialogResult::Close,
             KeyCode::Up => self.move_cursor(MoveCommand::Up).into(),
             KeyCode::Down => self.move_cursor(MoveCommand::Down).into(),
@@ -305,6 +306,25 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn group_by_picker_j_and_k_move_the_cursor_without_applying() {
+        let mut dialog = make_dialog(GroupBy::Model);
+        for (letter, expected) in [('j', GroupBy::ClientModel), ('k', GroupBy::Model)] {
+            let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE);
+            assert_eq!(dialog.handle_key(key), DialogResult::Handled);
+            assert_eq!(dialog.options[dialog.cursor].value, expected);
+            assert_eq!(dialog.current, GroupBy::Model);
+        }
+    }
+
+    #[test]
+    fn group_by_picker_shows_all_key_hints_at_40_columns() {
+        let dialog = make_dialog(GroupBy::Model);
+        let (width, height) = dialog.desired_size(Rect::new(0, 0, 40, 24));
+        let rendered = render_symbols(&dialog, Rect::new(0, 0, width, height));
+        assert!(rendered.contains("↑/k ↓/j • Enter select • Esc close"));
     }
 
     #[test]

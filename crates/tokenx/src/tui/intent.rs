@@ -37,13 +37,22 @@ pub(crate) enum Intent {
     SelectGraphCell { week: usize, day: usize },
 }
 
+/// Only navigation contexts opt in. Other dialogs need the original characters.
+pub(super) fn navigation_key_code(key: KeyEvent) -> KeyCode {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('j'), KeyModifiers::NONE) => KeyCode::Down,
+        (KeyCode::Char('k'), KeyModifiers::NONE) => KeyCode::Up,
+        _ => key.code,
+    }
+}
+
 impl Intent {
     pub(crate) fn from_key(tab: Tab, key: KeyEvent) -> Option<Self> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(Self::Interrupt);
         }
 
-        match key.code {
+        match navigation_key_code(key) {
             KeyCode::Char('q') => Some(Self::Quit),
             KeyCode::Up => Some(Self::Move(MoveCommand::Up)),
             KeyCode::Down => Some(Self::Move(MoveCommand::Down)),
@@ -112,6 +121,23 @@ impl Intent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_j_and_k_alias_the_vertical_arrows() {
+        let decode = |code, modifiers| Intent::from_key(Tab::Daily, KeyEvent::new(code, modifiers));
+        for (letter, arrow) in [('j', KeyCode::Down), ('k', KeyCode::Up)] {
+            let code = KeyCode::Char(letter);
+            assert_eq!(
+                decode(code, KeyModifiers::NONE),
+                decode(arrow, KeyModifiers::NONE)
+            );
+            assert_eq!(decode(code, KeyModifiers::CONTROL), None);
+            assert_eq!(decode(code, KeyModifiers::ALT), None);
+            assert_eq!(decode(code, KeyModifiers::SHIFT), None);
+            let uppercase = KeyCode::Char(letter.to_ascii_uppercase());
+            assert_eq!(decode(uppercase, KeyModifiers::SHIFT), None);
+        }
+    }
 
     #[test]
     fn uppercase_l_is_the_only_language_shortcut() {

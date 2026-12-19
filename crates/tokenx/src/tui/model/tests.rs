@@ -1654,25 +1654,23 @@ fn test_switch_tab_preserves_daily_sort_after_hourly_roundtrip() {
 // ── handle_key_event: navigation ────────────────────────────────
 
 #[test]
-fn test_handle_key_navigation_up_down() {
+fn arrows_and_vim_keys_move_and_wrap_the_model_selection() {
     let mut app = make_app_with_models(5);
-    assert_eq!(app.selected_index(), 0);
+    app.switch_tab(Tab::Models);
+    let mut frame = crate::tui::TuiFrame::new(app);
+    assert_eq!(frame.model().selected_index(), 0);
 
-    app.handle_key_event(key(KeyCode::Down));
-    assert_eq!(app.selected_index(), 1);
-
-    app.handle_key_event(key(KeyCode::Down));
-    assert_eq!(app.selected_index(), 2);
-
-    app.handle_key_event(key(KeyCode::Up));
-    assert_eq!(app.selected_index(), 1);
-
-    app.handle_key_event(key(KeyCode::Up));
-    assert_eq!(app.selected_index(), 0);
-
-    // At top boundary - wraps to last item (index 4, 5 models)
-    app.handle_key_event(key(KeyCode::Up));
-    assert_eq!(app.selected_index(), 4);
+    for (code, expected) in [
+        (KeyCode::Down, 1),
+        (KeyCode::Char('j'), 2),
+        (KeyCode::Up, 1),
+        (KeyCode::Char('k'), 0),
+        (KeyCode::Up, 4),
+        (KeyCode::Char('j'), 0),
+    ] {
+        frame.handle_key(key(code));
+        assert_eq!(frame.model().selected_index(), expected, "{code:?}");
+    }
 }
 
 #[test]

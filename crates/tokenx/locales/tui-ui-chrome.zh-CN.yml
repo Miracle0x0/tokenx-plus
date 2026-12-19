@@ -50,7 +50,7 @@ tui:
       help:
         pricing_sources: "[o:价格顺序]"
         refresh_subscription: "[u:刷新]"
-        scroll: "↑↓ 滚动"
+        scroll: "↑/k ↓/j 滚动"
         tab_view: "←→/tab 视图"
         theme: "[p:主题]"
         sort: "[d/t/c:排序]"

@@ -14,7 +14,7 @@ tui:
         title: " Group By "
         current_label: "Current: "
         current_suffix: "  current"
-        hint: "↑↓ navigate • Enter select • Esc close"
+        hint: "↑/k ↓/j • Enter select • Esc close"
         option:
           model:
             label: "Model"

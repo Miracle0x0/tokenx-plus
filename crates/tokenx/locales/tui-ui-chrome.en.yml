@@ -50,7 +50,7 @@ tui:
       help:
         pricing_sources: "[o:pricing order]"
         refresh_subscription: "[u:refresh]"
-        scroll: "↑↓ scroll"
+        scroll: "↑/k ↓/j scroll"
         tab_view: "←→/tab view"
         theme: "[p:theme]"
         sort: "[d/t/c:sort]"
