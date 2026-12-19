@@ -2,6 +2,7 @@ tui:
   ui:
     hourly:
       title: " Hourly Usage "
+      client_title: " Clients · %{hour} "
       profile_title: " Hourly Profile "
       projection_failed: "Hourly profile projection failed: %{error}"
       active_hours: "active hours"

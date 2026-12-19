@@ -65,6 +65,7 @@ impl TuiFrame {
     }
 
     pub(crate) fn reconcile_generation(&mut self) {
+        self.pages.reconcile_hourly_detail(&mut self.model);
         self.pages.reconcile_session_snapshot(&self.model);
     }
 

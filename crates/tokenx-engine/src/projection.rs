@@ -159,6 +159,16 @@ pub struct HourlyModelInfo {
     pub cost: f64,
 }
 
+/// A single client's contribution to one selected calendar hour.
+#[derive(Debug, Clone)]
+pub struct HourlyClientUsage {
+    pub client: ClientId,
+    pub tokens: UsageTokenBreakdown,
+    pub cost: f64,
+    pub message_count: u32,
+    pub turn_count: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct HourlyUsage {
     pub datetime: DateTime,

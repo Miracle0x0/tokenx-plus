@@ -262,9 +262,22 @@ pub(super) fn standard_content(
     actions: &ActionSet,
 ) -> FooterContent {
     debug_assert_ne!(app.current_tab, Tab::Sessions);
+    let summary = if let (Tab::Hourly, Some(detail)) = (app.current_tab, state.hourly_detail()) {
+        let count =
+            rust_i18n::t!("tui.ui.footer.count.clients", count = detail.rows.len()).into_owned();
+        usage_summary(
+            app,
+            actions,
+            detail.rows.iter().map(|r| r.tokens.total()).sum(),
+            detail.rows.iter().map(|r| r.cost).sum(),
+            count,
+        )
+    } else {
+        summary_row_line(app, actions)
+    };
     let content = FooterContent::new(
         standard_sort_controls(actions),
-        summary_row_line(app, actions),
+        summary,
         help_row_line(app, state, actions),
     );
     with_empty_scope(content, app, actions)
@@ -682,10 +695,25 @@ fn render_sort_controls(
 }
 
 pub(super) fn summary_row_line(app: &TuiModel, actions: &ActionSet) -> ResponsiveLine {
+    usage_summary(
+        app,
+        actions,
+        app.usage().total_tokens,
+        app.usage().total_cost,
+        current_count_label(app),
+    )
+}
+
+fn usage_summary(
+    app: &TuiModel,
+    actions: &ActionSet,
+    total_tokens: u64,
+    total_cost: f64,
+    count: String,
+) -> ResponsiveLine {
     let mut right_spans: Vec<Span> = Vec::new();
 
     // Total tokens
-    let total_tokens = app.usage().total_tokens;
     right_spans.push(Span::styled(
         format_tokens(total_tokens),
         Style::default().fg(app.theme.metrics.tokens),
@@ -704,14 +732,14 @@ pub(super) fn summary_row_line(app: &TuiModel, actions: &ActionSet) -> Responsiv
 
     // Total cost
     right_spans.push(Span::styled(
-        format_cost(app.usage().total_cost),
+        format_cost(total_cost),
         Style::default()
             .fg(app.theme.metrics.cost)
             .add_modifier(Modifier::BOLD),
     ));
 
     right_spans.push(Span::styled(
-        current_count_label(app),
+        count,
         Style::default().fg(app.theme.text.secondary),
     ));
 
@@ -724,7 +752,7 @@ pub(super) fn summary_row_line(app: &TuiModel, actions: &ActionSet) -> Responsiv
             ),
             Span::styled(" | ", Style::default().fg(app.theme.text.secondary)),
             Span::styled(
-                format_cost(app.usage().total_cost),
+                format_cost(total_cost),
                 Style::default()
                     .fg(app.theme.metrics.cost)
                     .add_modifier(Modifier::BOLD),

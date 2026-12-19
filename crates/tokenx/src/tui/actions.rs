@@ -104,7 +104,9 @@ impl ActionSet {
         actions.push(Action::PricingSources);
         if installed {
             actions.push(Action::Export);
-            if supports_copy(app) {
+            if supports_copy(app)
+                && !(app.current_tab == Tab::Hourly && state.hourly_detail().is_some())
+            {
                 actions.push(Action::Copy);
             }
         }
@@ -172,7 +174,12 @@ fn sort_actions(app: &TuiModel, state: &PageStates) -> Vec<Action> {
     let fields: &[SortField] = match app.current_tab {
         Tab::Overview | Tab::Subscription | Tab::Stats => &[],
         Tab::Daily if state.daily_profile_active() => &[],
-        Tab::Hourly if state.hourly_mode() == HourlyViewMode::Profile => &[],
+        Tab::Hourly
+            if state.hourly_detail().is_some()
+                || state.hourly_mode() == HourlyViewMode::Profile =>
+        {
+            &[]
+        }
         Tab::Sessions => &[SortField::Date, SortField::Tokens, SortField::Cost],
         Tab::Models | Tab::Monthly | Tab::Weekly | Tab::Daily | Tab::Hourly | Tab::Agents => {
             &[SortField::Date, SortField::Cost, SortField::Tokens]
@@ -191,7 +198,9 @@ fn view_actions(app: &TuiModel, state: &PageStates) -> Vec<Action> {
         Tab::Daily if app.is_daily_detail_active() => vec![Action::Back],
         Tab::Daily if state.daily_profile_active() => vec![Action::ToggleView],
         Tab::Daily => vec![Action::OpenDetails, Action::ToggleView],
-        Tab::Hourly => vec![Action::ToggleView],
+        Tab::Hourly if state.hourly_detail().is_some() => vec![Action::Back],
+        Tab::Hourly if state.hourly_mode() == HourlyViewMode::Profile => vec![Action::ToggleView],
+        Tab::Hourly => vec![Action::OpenDetails, Action::ToggleView],
         Tab::Sessions if state.session_detail_active() => vec![Action::Back],
         Tab::Sessions => state
             .selected_client_row(app)
@@ -461,12 +470,14 @@ mod tests {
         app.usage_mut_for_test().hourly.push(hourly());
         let table = action_set(&app, &PageStates::default());
         assert!(table.contains(Action::Sort(SortField::Date)));
+        assert!(table.contains(Action::OpenDetails));
 
         let mut state = PageStates::default();
         state.set_hourly_mode_for_test(HourlyViewMode::Profile);
         let profile = action_set(&app, &state);
         assert!(profile.contains(Action::Scroll));
         assert!(profile.contains(Action::ToggleView));
+        assert!(!profile.contains(Action::OpenDetails));
         assert!(!profile
             .iter()
             .any(|action| matches!(action, Action::Sort(_))));

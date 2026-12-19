@@ -22,8 +22,11 @@ snapshot. Generation usage fields 2, 4 and 5 supply uncached input, cache
 writes and cache reads. Fields 9 and 10 supply reasoning and text output.
 When text output is omitted or zero, the recorded inclusive output in field 3
 can establish it after subtracting reasoning. Field 1 identifies the model enum.
-Deduplicate by response ID, or by session and generation index when a response
-ID is absent.
+Discover CLI, stable, IDE, Insiders and ACP history beneath the captured
+Gemini home. Deduplicate by response ID. Without a response ID, use the
+session, generation index and payload hash so independently appended copies
+at the same index survive. For rows without an index, count occurrences of
+each payload within its database and match equal occurrences across copies.
 
 Date each generation by its explicit timestamp, then the matching planner
 step, then the recorded session creation time. Match steps by response ID or

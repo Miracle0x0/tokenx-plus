@@ -87,22 +87,14 @@ pub(crate) fn input_units_from_paths(
     fingerprint_policy: FingerprintPolicy,
     decoder: DecoderKind,
 ) -> Result<Vec<DiscoveredInput>, InputDiscoveryError> {
-    let mut seen = HashSet::new();
-    let mut units = Vec::new();
-
-    for path in paths {
-        let key = canonical_key(client, &path)?;
-        if seen.insert(key) {
-            units.push(input_unit_for_policy(path, &fingerprint_policy, decoder));
-        }
-    }
-
+    let mut units =
+        input_units_from_paths_preserving_order(client, paths, fingerprint_policy, decoder)?;
     units.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(units)
 }
 
 pub(crate) fn input_units_from_paths_preserving_order(
-    client: ClientId,
+    _client: ClientId,
     paths: Vec<PathBuf>,
     fingerprint_policy: FingerprintPolicy,
     decoder: DecoderKind,
@@ -110,8 +102,11 @@ pub(crate) fn input_units_from_paths_preserving_order(
     let mut seen = HashSet::new();
     let mut units = Vec::new();
 
+    let mut parent = CanonicalParent::default();
     for path in paths {
-        let key = canonical_key(client, &path)?;
+        let key = parent.key(&path).map_err(|source| {
+            InputDiscoveryError::new(&path, "canonicalize discovered input", source)
+        })?;
         if seen.insert(key) {
             units.push(input_unit_for_policy(path, &fingerprint_policy, decoder));
         }
@@ -149,9 +144,35 @@ pub(crate) fn push_existing_file(
     Ok(())
 }
 
-fn canonical_key(_client: ClientId, path: &Path) -> Result<PathBuf, InputDiscoveryError> {
-    std::fs::canonicalize(path)
-        .map_err(|source| InputDiscoveryError::new(path, "canonicalize discovered input", source))
+/// Sorted discovery normally visits siblings consecutively. Retain just the
+/// last directory pair, even for trees with a directory per conversation.
+#[derive(Default)]
+struct CanonicalParent {
+    #[cfg(unix)]
+    previous: Option<(PathBuf, PathBuf)>,
+}
+
+impl CanonicalParent {
+    fn key(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+        // A file symlink must resolve through its target. Windows also needs
+        // the final component resolved by the filesystem for native aliases.
+        #[cfg(unix)]
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Some((raw, canonical)) = &self.previous {
+                if parent == raw && std::fs::symlink_metadata(path)?.is_file() {
+                    return Ok(canonical.join(name));
+                }
+            }
+            let key = std::fs::canonicalize(path)?;
+            if key.file_name() == Some(name)
+                && !std::fs::symlink_metadata(path)?.file_type().is_symlink()
+            {
+                self.previous = key.parent().map(|dir| (parent.to_owned(), dir.to_owned()));
+            }
+            return Ok(key);
+        }
+        std::fs::canonicalize(path)
+    }
 }
 
 fn input_unit_for_policy(
@@ -202,6 +223,32 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn canonical_parent_resolves_leaf_links_and_never_hides_removed_siblings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let files = root.join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::os::unix::fs::symlink(&files, root.join("alias")).unwrap();
+        for name in ["one", "two"] {
+            std::fs::write(files.join(name), "").unwrap()
+        }
+        std::os::unix::fs::symlink(files.join("two"), files.join("leaf")).unwrap();
+        let mut parent = CanonicalParent::default();
+        for name in ["one", "two", "leaf"] {
+            let path = root.join("alias").join(name);
+            assert_eq!(
+                parent.key(&path).unwrap(),
+                std::fs::canonicalize(path).unwrap()
+            );
+        }
+        assert_eq!(
+            parent.key(&root.join("alias/gone")).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn cancellation_inside_walk_stays_a_typed_discovery_cancellation() {

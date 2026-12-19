@@ -70,8 +70,14 @@ impl IntegrationDriver for Driver {
         ctx: &DiscoveryContext<'_>,
     ) -> Result<Vec<DiscoveredInput>, InputDiscoveryError> {
         let client = ctx.client;
-        let roots =
-            [".gemini/antigravity-cli", ".gemini/antigravity"].map(|root| ctx.home_dir.join(root));
+        let roots = [
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity",
+            ".gemini/antigravity-ide",
+            ".gemini/antigravity-insiders",
+            ".gemini/antigravity-acp",
+        ]
+        .map(|root| ctx.home_dir.join(root));
         let mut databases = source_discovery::scan_roots(
             ctx,
             roots.iter().map(|root| root.join("conversations")),

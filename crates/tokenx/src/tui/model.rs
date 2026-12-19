@@ -1011,6 +1011,10 @@ impl TuiModel {
         self.reconcile_usage_selection(had_graph_selection, selected_graph_date);
     }
 
+    pub(super) fn usage_revision(&self) -> u64 {
+        self.usage_revision
+    }
+
     fn bump_usage_revision(&mut self) {
         self.usage_revision = self.usage_revision.wrapping_add(1);
         *self.render_order_cache.get_mut() = RenderOrderCache::default();
@@ -1685,7 +1689,7 @@ impl TuiModel {
     }
 
     /// Clamp selection and scroll offset to valid bounds after data/resize changes.
-    fn clamp_selection(&mut self) {
+    pub(super) fn clamp_selection(&mut self) {
         let len = self.current_list_len();
         let mut interaction = self.current_list_interaction();
         interaction.set_visible(self.max_visible_items(), len);

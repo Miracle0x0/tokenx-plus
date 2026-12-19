@@ -46,6 +46,7 @@ tui:
         days: "（%{count} 天）"
         hours: "（%{count} 小时）"
         sessions: "（%{count} 个会话）"
+        clients: "（%{count} 个客户端）"
         clients_sessions: "（%{clients} 个客户端 · %{sessions} 个会话）"
       help:
         pricing_sources: "[o:价格顺序]"

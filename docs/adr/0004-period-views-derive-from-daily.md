@@ -119,6 +119,11 @@ workspace, and Group By do not affect that color.
 Exports identify `groupBy` and emit structured grouping fields such as
 `workspaceKey` and `workspaceLabel`, so payloads are self-describing.
 
+Hourly detail reads the selected local hour’s existing client buckets on
+demand. Only the selected clients participate. Its independent viewport
+and client selection are reconciled by hour and client identity when the
+projection changes. No extra timeline or cache representation is stored.
+
 Models detail is reversible and generation-scoped:
 
 - under Model, Enter locks the model and shows Client + Provider rows;

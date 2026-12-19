@@ -83,6 +83,11 @@ Monthly, Weekly, Daily, Hourly, Stats, Agents, and Sessions are intentionally
 TUI-only. Their richer interactions and cross-tab state are not duplicated in
 parallel CLI projection implementations.
 
+In the Hourly table, press Enter to see the selected hour broken down by
+client, ordered by token usage. Use `j` and `k` to move between clients.
+Esc or Backspace returns to the hour. The breakdown follows the active
+client filter and closes if the selected hour disappears after a refresh.
+
 In Sessions, Duration spans the first and last usage records in the selected
 date range, including idle time. Each client row sums its session durations
 and shows `-` when there are no sessions. Cache shows the percentage of input

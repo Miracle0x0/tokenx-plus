@@ -600,6 +600,15 @@ impl Generation {
         )?)
     }
 
+    /// Look up a single client without rebuilding the timeline or expanding model buckets.
+    pub fn hourly_client(
+        &self,
+        hour: DateTime,
+        client: ClientId,
+    ) -> Option<crate::projection::HourlyClientUsage> {
+        self.usage_index.hourly_client(hour, client)
+    }
+
     /// Project only model rows and aggregate totals.
     ///
     /// Unlike [`Generation::project_usage`], this path has no effective date because

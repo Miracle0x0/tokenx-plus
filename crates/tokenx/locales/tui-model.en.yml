@@ -76,6 +76,7 @@ tui:
       client_projection_failed: "Client projection failed: %{error}"
       client_projection_model_details_failed: "Client projection failed while refreshing model details: %{error}"
       clients_filtered_details_updated: "Clients filtered locally; model details updated"
+      selected_hour_unavailable: "Selected hour is no longer available"
       selected_model_unavailable: "Selected model is not available for the current Client filter"
       clients_filtered: "Clients filtered locally"
       regrouped: "Regrouped by %{group_by}"

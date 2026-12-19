@@ -76,6 +76,7 @@ tui:
       client_projection_failed: "客户端投影失败：%{error}"
       client_projection_model_details_failed: "刷新模型详情时客户端投影失败：%{error}"
       clients_filtered_details_updated: "已在本地过滤客户端；模型详情已更新"
+      selected_hour_unavailable: "所选小时已不在当前数据范围内"
       selected_model_unavailable: "所选模型在当前客户端过滤条件下不可用"
       clients_filtered: "已在本地过滤客户端"
       regrouped: "已按 %{group_by} 重新分组"

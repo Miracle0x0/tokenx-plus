@@ -39,8 +39,8 @@
 //! bill failed requests. Known display labels are canonicalized. An unknown
 //! non-empty display label, or field `#19` when `#21` is absent, is retained as
 //! the raw model identity instead of discarding otherwise valid usage. Rows
-//! without `response_id` use the session and recorded generation index for
-//! deduplication across database copies.
+//! without a response ID use session, index and payload identity so that
+//! independently appended generations at the same index remain distinct.
 
 use crate::input_health::{InputFailure, RecordRejectionReason, RejectionSummary, ScannedInput};
 use crate::records::error::{SessionParseError, SessionParseResult};
@@ -95,6 +95,7 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
         .map_err(|error| SessionParseError::new("execute Antigravity usage query", error))?;
 
     let mut seen_keys = HashSet::new();
+    let mut unindexed = HashMap::<u64, usize>::new();
     let mut accepted = GenerationIndex::default();
     let mut row_index = 0usize;
     loop {
@@ -123,9 +124,19 @@ pub fn parse_database(path: &Path) -> SessionParseResult<ScannedInput> {
         match parse_gen_metadata(blob, &session_id, recorded_time, &mut seen_keys) {
             Ok(Some(mut message)) => {
                 let response = message.dedup_key;
-                if let (None, Some(idx)) = (response, idx) {
+                if response.is_none() {
+                    let payload = crate::records::dedup_hash_bytes(blob);
+                    // Without an index, preserve repeated identical calls within
+                    // each database while matching their copies across roots.
+                    let occurrence = if idx.is_none() {
+                        let count = unindexed.entry(payload).or_default();
+                        *count += 1;
+                        *count
+                    } else {
+                        0
+                    };
                     let key = crate::records::dedup_hash_str(&format!(
-                        "antigravity-generation:{session_id}:{idx}"
+                        "antigravity-generation:{session_id}:{idx:?}:{payload}:{occurrence}"
                     ));
                     if !seen_keys.insert(key) {
                         continue;
@@ -850,6 +861,43 @@ mod tests {
         blob.extend(enc_len(1, &workspace));
         blob.extend(enc_len(2, &created));
         blob
+    }
+
+    #[test]
+    fn copies_across_native_roots_keep_distinct_appends_at_the_same_index() {
+        let home = tempfile::tempdir().unwrap();
+        for (index, root) in ["antigravity-ide", "antigravity-insiders", "antigravity-acp"]
+            .iter()
+            .enumerate()
+        {
+            let dir = home.path().join(".gemini").join(root).join("conversations");
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = Connection::open(dir.join("same.db")).unwrap();
+            db.execute_batch("CREATE TABLE gen_metadata (idx integer, data blob); CREATE TABLE trajectory_metadata_blob(id text,data blob);").unwrap();
+            db.execute(
+                "INSERT INTO trajectory_metadata_blob VALUES ('main',?1)",
+                params![trajectory_meta()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO gen_metadata VALUES (0,?1),(1,?2),(NULL,?1),(NULL,?1)",
+                params![
+                    gen_metadata(b""),
+                    gen_metadata_with_timestamp(b"", Some((1781000000 + index as u64, 0)))
+                ],
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let (rows, health) = crate::acquisition::test_support::parse_all_messages_with_health(
+                home.path().to_str().unwrap(),
+                &["antigravity".into()],
+                None,
+            )
+            .unwrap();
+            assert!(health.is_empty(), "{health:?}");
+            assert_eq!(rows.len(), 6);
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ tui:
         days: " (%{count} days)"
         hours: " (%{count} hours)"
         sessions: " (%{count} sessions)"
+        clients: " (%{count} clients)"
         clients_sessions: " (%{clients} clients · %{sessions} sessions)"
       help:
         pricing_sources: "[o:pricing order]"

@@ -844,6 +844,21 @@ impl UsageUpdate<'_> {
 }
 
 impl FrozenUsageIndex {
+    pub(crate) fn hourly_client(
+        &self,
+        hour: DateTime,
+        client: ClientId,
+    ) -> Option<crate::projection::HourlyClientUsage> {
+        let bucket = self.hourly_map.get(&hour)?.clients.get(&client)?;
+        Some(crate::projection::HourlyClientUsage {
+            client,
+            tokens: bucket.tokens.clone(),
+            cost: bucket.cost,
+            message_count: bucket.message_count,
+            turn_count: bucket.turn_count,
+        })
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -29,6 +29,7 @@ pub(crate) struct RenderArtifacts {
     main_list: Option<ListInteraction>,
     daily_profile: Option<TextMeasurement>,
     hourly_profile: Option<TextMeasurement>,
+    hourly_detail: Option<ListInteraction>,
     subscription: Option<TextMeasurement>,
     session_clients: Option<ListInteraction>,
     session_details: Option<ListInteraction>,
@@ -83,6 +84,19 @@ impl RenderArtifacts {
 
     pub(crate) fn daily_profile(&self) -> Option<TextMeasurement> {
         self.daily_profile
+    }
+
+    pub(crate) fn measure_hourly_detail(
+        &mut self,
+        current: ListInteraction,
+        visible: usize,
+        len: usize,
+    ) -> ListInteraction {
+        measure_list(&mut self.hourly_detail, current, visible, len)
+    }
+
+    pub(crate) fn hourly_detail(&self) -> Option<ListInteraction> {
+        self.hourly_detail
     }
 
     pub(crate) fn measure_hourly_profile(

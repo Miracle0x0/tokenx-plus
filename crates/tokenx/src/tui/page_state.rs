@@ -32,8 +32,37 @@ struct SessionOrderCache {
     order: Arc<[usize]>,
 }
 
+#[derive(Debug)]
+pub(crate) struct HourlyDetail {
+    pub hour: jiff::civil::DateTime,
+    pub rows: Vec<tokenx_engine::projection::HourlyClientUsage>,
+    pub interaction: ListInteraction,
+    revision: u64,
+}
+
+impl HourlyDetail {
+    fn project(app: &TuiModel, hour: jiff::civil::DateTime) -> Option<Self> {
+        let generation = app.installed_generation()?.generation();
+        let mut rows: Vec<_> = app
+            .selected_clients()
+            .filter_map(|id| generation.hourly_client(hour, id))
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        rows.sort_unstable_by_key(|row| (std::cmp::Reverse(row.tokens.total()), row.client));
+        Some(Self {
+            hour,
+            rows,
+            interaction: ListInteraction::default(),
+            revision: app.usage_revision(),
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PageStates {
+    hourly_detail: Option<HourlyDetail>,
     overview_granularity: ChartGranularity,
     hourly_mode: HourlyViewMode,
     stats_view_mode: StatsViewMode,
@@ -62,6 +91,33 @@ impl PageStates {
                     ChartGranularity::Daily => ChartGranularity::Hourly,
                     ChartGranularity::Hourly => ChartGranularity::Daily,
                 };
+                return true;
+            }
+            (Tab::Hourly, Intent::OpenDetails) if self.hourly_mode == HourlyViewMode::Table => {
+                let order = app.hourly_render_order();
+                if let Some(&index) = order.get(app.selected_index()) {
+                    self.hourly_detail =
+                        HourlyDetail::project(app, app.usage().hourly[index].datetime);
+                }
+                return true;
+            }
+            (Tab::Hourly, Intent::Back) if self.hourly_detail.is_some() => {
+                let detail = self.hourly_detail.take().expect("active detail");
+                if let Some(index) = app
+                    .hourly_render_order()
+                    .iter()
+                    .position(|index| app.usage().hourly[*index].datetime == detail.hour)
+                {
+                    app.set_selected_index(index);
+                    app.clamp_selection();
+                }
+                return true;
+            }
+            (Tab::Hourly, Intent::Move(command)) if self.hourly_detail.is_some() => {
+                let detail = self.hourly_detail.as_mut().expect("active detail");
+                detail
+                    .interaction
+                    .apply_move(command, detail.rows.len(), WrapMode::Wrap);
                 return true;
             }
             (Tab::Hourly, Intent::ToggleView) => {
@@ -156,6 +212,34 @@ impl PageStates {
 
     pub(crate) fn overview_granularity(&self) -> ChartGranularity {
         self.overview_granularity
+    }
+
+    pub(crate) fn hourly_detail(&self) -> Option<&HourlyDetail> {
+        self.hourly_detail.as_ref()
+    }
+
+    pub(super) fn reconcile_hourly_detail(&mut self, app: &mut TuiModel) {
+        let Some(old) = &self.hourly_detail else {
+            return;
+        };
+        if old.revision == app.usage_revision() {
+            return;
+        }
+        let mut next = HourlyDetail::project(app, old.hour);
+        if let Some(next) = &mut next {
+            let selected = old.rows[old.interaction.selected].client;
+            next.interaction = old.interaction;
+            if let Some(index) = next.rows.iter().position(|row| row.client == selected) {
+                next.interaction.selected = index;
+            }
+            next.interaction.clamp(next.rows.len());
+        } else {
+            app.set_status_with_tone(
+                &rust_i18n::t!("tui.model.status.selected_hour_unavailable"),
+                super::model::StatusTone::Warning,
+            );
+        }
+        self.hourly_detail = next;
     }
 
     pub(crate) fn hourly_mode(&self) -> HourlyViewMode {
@@ -382,6 +466,11 @@ impl PageStates {
         if let Some(measurement) = artifacts.daily_profile() {
             self.daily_profile_viewport = measurement.viewport;
             self.daily_profile_total_lines = measurement.total_lines;
+        }
+        if let (Some(detail), Some(interaction)) =
+            (&mut self.hourly_detail, artifacts.hourly_detail())
+        {
+            detail.interaction = interaction;
         }
         if let Some(measurement) = artifacts.hourly_profile() {
             self.hourly_profile_viewport = measurement.viewport;

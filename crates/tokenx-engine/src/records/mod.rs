@@ -175,8 +175,12 @@ const fn default_true() -> bool {
 /// as a perceived duplicate from usage totals. Do not treat the hash as a
 /// unique identifier.
 pub fn dedup_hash_str(key: &str) -> u64 {
+    dedup_hash_bytes(key.as_bytes())
+}
+
+pub(crate) fn dedup_hash_bytes(key: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in key.as_bytes() {
+    for byte in key {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }

@@ -71,7 +71,7 @@ pub fn render(
     actions: &ActionSet,
 ) {
     match state.hourly_mode() {
-        HourlyViewMode::Table => render_table(frame, app, artifacts, area, empty, actions),
+        HourlyViewMode::Table => render_table(frame, app, state, artifacts, area, empty, actions),
         HourlyViewMode::Profile => {
             hourly_profile::render(frame, app, state, artifacts, area, empty, actions)
         }
@@ -97,16 +97,25 @@ fn hourly_column_order(column: HourlyColumn) -> u16 {
 
 fn hourly_table_layout(
     table_width: u16,
-    hour_content_width: u16,
+    hour_content_width: Option<u16>,
     has_turn_data: bool,
     client_content_width: u16,
 ) -> HourlyTableLayout {
     let mut columns = vec![
-        ResponsiveColumn::fixed_required(
-            HourlyColumn::Hour,
-            hourly_column_order(HourlyColumn::Hour),
-            hour_content_width.max(HOUR_MIN_WIDTH),
-        ),
+        match hour_content_width {
+            Some(width) => ResponsiveColumn::fixed_required(
+                HourlyColumn::Hour,
+                hourly_column_order(HourlyColumn::Hour),
+                width.max(HOUR_MIN_WIDTH),
+            ),
+            None => ResponsiveColumn::measured_required(
+                HourlyColumn::Client,
+                hourly_column_order(HourlyColumn::Client),
+                CLIENT_MIN_WIDTH,
+                client_content_width,
+                CLIENT_MAX_WIDTH,
+            ),
+        },
         ResponsiveColumn::fixed_required(
             HourlyColumn::Total,
             hourly_column_order(HourlyColumn::Total),
@@ -123,14 +132,6 @@ fn hourly_table_layout(
             40,
             hourly_column_order(HourlyColumn::Messages),
             MSGS_WIDTH,
-        ),
-        ResponsiveColumn::measured_atomic_optional(
-            HourlyColumn::Client,
-            20,
-            hourly_column_order(HourlyColumn::Client),
-            CLIENT_MIN_WIDTH,
-            client_content_width,
-            CLIENT_MAX_WIDTH,
         ),
         ResponsiveColumn::fixed_optional(
             HourlyColumn::Input,
@@ -170,6 +171,16 @@ fn hourly_table_layout(
         ),
     ];
 
+    if hour_content_width.is_some() {
+        columns.push(ResponsiveColumn::measured_atomic_optional(
+            HourlyColumn::Client,
+            20,
+            hourly_column_order(HourlyColumn::Client),
+            CLIENT_MIN_WIDTH,
+            client_content_width,
+            CLIENT_MAX_WIDTH,
+        ));
+    }
     if has_turn_data {
         columns.push(ResponsiveColumn::fixed_optional(
             HourlyColumn::Turn,
@@ -226,16 +237,25 @@ fn format_date_separator(date: Date) -> String {
 fn render_table(
     frame: &mut Frame,
     app: &TuiModel,
+    state: &PageStates,
     artifacts: &mut RenderArtifacts,
     area: Rect,
     empty: Option<EmptySubject>,
     actions: &ActionSet,
 ) {
+    let detail = state.hourly_detail();
+    let title = match detail {
+        Some(detail) => rust_i18n::t!(
+            "tui.ui.hourly.client_title",
+            hour = detail.hour.strftime("%Y-%m-%d %H:00").to_string()
+        ),
+        None => rust_i18n::t!("tui.ui.hourly.title"),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(app.theme.chrome.border))
         .title(Span::styled(
-            rust_i18n::t!("tui.ui.hourly.title"),
+            title,
             Style::default()
                 .fg(app.theme.chrome.heading)
                 .add_modifier(Modifier::BOLD),
@@ -247,16 +267,26 @@ fn render_table(
     frame.render_widget(block, area);
 
     let visible_height = inner.height.saturating_sub(1) as usize;
-    let interaction = artifacts.measure_main_list(
-        app.list_interaction_for_render(),
-        visible_height,
-        app.current_list_len(),
-    );
+    let (hourly_len, interaction) = match detail {
+        Some(detail) => (
+            detail.rows.len(),
+            artifacts.measure_hourly_detail(detail.interaction, visible_height, detail.rows.len()),
+        ),
+        None => (
+            app.current_list_len(),
+            artifacts.measure_main_list(
+                app.list_interaction_for_render(),
+                visible_height,
+                app.current_list_len(),
+            ),
+        ),
+    };
     if empty_state::render_if(frame, app, inner, empty, actions) {
         return;
     }
 
-    let hourly_order = app.hourly_render_order();
+    let order = detail.is_none().then(|| app.hourly_render_order());
+    let hourly_order = order.as_deref().unwrap_or_default();
 
     let ordered_hourly = || {
         hourly_order.iter().map(|index| {
@@ -266,20 +296,39 @@ fn render_table(
                 .expect("cached hourly order must reference the current projection")
         })
     };
-    let has_turn_data = ordered_hourly().any(|hour| hour.turn_count > 0);
-    let client_content_width = ordered_hourly()
-        .map(|hour| display_width(&hourly_source_text(hour, app.group_by())))
-        .max()
-        .unwrap_or(0);
-    let hour_content_width = ordered_hourly()
-        .flat_map(|hour| {
-            [
-                display_width(&format_hour_label(hour.datetime)),
-                display_width(&format_date_separator(hour.datetime.date())),
-            ]
-        })
-        .max()
-        .unwrap_or(HOUR_MIN_WIDTH);
+    let (has_turn_data, client_content_width, hour_content_width) = if let Some(detail) = detail {
+        let width = detail
+            .rows
+            .iter()
+            .map(|row| display_width(row.client.display_name()))
+            .max()
+            .unwrap_or(CLIENT_MIN_WIDTH);
+        (
+            detail.rows.iter().any(|row| row.turn_count > 0),
+            width,
+            None,
+        )
+    } else {
+        let has_turn_data = ordered_hourly().any(|hour| hour.turn_count > 0);
+        let client_content_width = ordered_hourly()
+            .map(|hour| display_width(&hourly_source_text(hour, app.group_by())))
+            .max()
+            .unwrap_or(0);
+        let hour_content_width = ordered_hourly()
+            .flat_map(|hour| {
+                [
+                    display_width(&format_hour_label(hour.datetime)),
+                    display_width(&format_date_separator(hour.datetime.date())),
+                ]
+            })
+            .max()
+            .unwrap_or(HOUR_MIN_WIDTH);
+        (
+            has_turn_data,
+            client_content_width,
+            Some(hour_content_width),
+        )
+    };
     let sort_field = app.sort_field;
     let sort_direction = app.sort_direction;
     let scroll_offset = interaction.scroll;
@@ -302,7 +351,7 @@ fn render_table(
     let columns = table_layout.columns.clone();
 
     let sort_indicator = |field: SortField| -> &'static str {
-        if sort_field == field {
+        if detail.is_none() && sort_field == field {
             match sort_direction {
                 SortDirection::Ascending => " ▲",
                 SortDirection::Descending => " ▼",
@@ -318,7 +367,7 @@ fn render_table(
             .map(|column| {
                 let h = hourly_column_header(
                     *column,
-                    app.group_by() == tokenx_engine::GroupBy::MachineModel,
+                    detail.is_none() && app.group_by() == tokenx_engine::GroupBy::MachineModel,
                 );
                 let indicator = hourly_column_sort_field(*column)
                     .map(sort_indicator)
@@ -334,7 +383,6 @@ fn render_table(
     )
     .height(1);
 
-    let hourly_len = hourly_order.len();
     let start = scroll_offset.min(hourly_len);
 
     if start >= hourly_len {
@@ -352,25 +400,41 @@ fn render_table(
     let mut data_idx = start;
 
     while data_idx < hourly_len && lines_used < visible_height {
-        let hour = &app.usage().hourly[hourly_order[data_idx]];
-        let row_date = hour.datetime.date();
-
-        if prev_date != Some(row_date) && lines_used + 1 < visible_height {
-            let mut separator_cells = Vec::with_capacity(columns.len());
-            separator_cells.push(Cell::from(format_date_separator(row_date)));
-            separator_cells.extend((1..columns.len()).map(|_| Cell::from("")));
-            rows.push(Row::new(separator_cells).style(separator_style).height(1));
-            lines_used += 1;
-        }
-        prev_date = Some(row_date);
-
-        let idx = data_idx;
-        let is_selected = idx == selected_index;
-        let is_striped = idx % 2 == 1;
-        let is_current = hour.datetime == current_hour;
-
-        let clients_str = hourly_source_text(hour, app.group_by());
-        let hour_label = format_hour_label(hour.datetime);
+        let (clients_str, hour_label, is_current, tokens, cost, turn_count, message_count) =
+            if let Some(detail) = detail {
+                let row = &detail.rows[data_idx];
+                (
+                    get_client_display_name(row.client),
+                    String::new(),
+                    false,
+                    &row.tokens,
+                    row.cost,
+                    row.turn_count,
+                    row.message_count,
+                )
+            } else {
+                let hour = &app.usage().hourly[hourly_order[data_idx]];
+                let row_date = hour.datetime.date();
+                if prev_date != Some(row_date) && lines_used + 1 < visible_height {
+                    let mut separator_cells = Vec::with_capacity(columns.len());
+                    separator_cells.push(Cell::from(format_date_separator(row_date)));
+                    separator_cells.extend((1..columns.len()).map(|_| Cell::from("")));
+                    rows.push(Row::new(separator_cells).style(separator_style).height(1));
+                    lines_used += 1;
+                }
+                prev_date = Some(row_date);
+                (
+                    hourly_source_text(hour, app.group_by()),
+                    format_hour_label(hour.datetime),
+                    hour.datetime == current_hour,
+                    &hour.tokens,
+                    hour.cost,
+                    hour.turn_count,
+                    hour.message_count,
+                )
+            };
+        let is_selected = data_idx == selected_index;
+        let is_striped = data_idx % 2 == 1;
         let hour_style = if is_current {
             Style::default()
                 .fg(app.theme.chrome.current)
@@ -378,46 +442,47 @@ fn render_table(
         } else {
             Style::default().add_modifier(Modifier::BOLD)
         };
-        let turn_str = if hour.turn_count > 0 {
-            hour.turn_count.to_string()
+        let turn_str = if turn_count > 0 {
+            turn_count.to_string()
         } else {
             "\u{2014}".to_string()
         };
 
-        let cell_for_column = |column: HourlyColumn| -> Cell {
-            match column {
-                HourlyColumn::Hour => Cell::from(hour_label.clone()).style(hour_style),
-                HourlyColumn::Client => Cell::from(truncate_display_width(
-                    &clients_str,
-                    table_layout.width_for(HourlyColumn::Client),
-                )),
-                HourlyColumn::Turn => Cell::from(turn_str.clone()),
-                HourlyColumn::Messages => Cell::from(hour.message_count.to_string()),
-                HourlyColumn::Input => {
-                    Cell::from(format_tokens(hour.tokens.input)).style(metric_input_style)
+        let cell_for_column =
+            |column: HourlyColumn| -> Cell {
+                match column {
+                    HourlyColumn::Hour => Cell::from(hour_label.clone()).style(hour_style),
+                    HourlyColumn::Client => Cell::from(truncate_display_width(
+                        &clients_str,
+                        table_layout.width_for(HourlyColumn::Client),
+                    )),
+                    HourlyColumn::Turn => Cell::from(turn_str.clone()),
+                    HourlyColumn::Messages => Cell::from(message_count.to_string()),
+                    HourlyColumn::Input => {
+                        Cell::from(format_tokens(tokens.input)).style(metric_input_style)
+                    }
+                    HourlyColumn::Output => Cell::from(format_tokens(tokens.displayed_output()))
+                        .style(metric_output_style),
+                    HourlyColumn::CacheRead => {
+                        Cell::from(format_tokens(tokens.cache_read)).style(metric_cache_read_style)
+                    }
+                    HourlyColumn::CacheWrite => Cell::from(format_tokens(tokens.cache_write))
+                        .style(metric_cache_write_style),
+                    HourlyColumn::CacheRate => Cell::from(format_cache_hit_rate(
+                        tokens.cache_read,
+                        tokens.input,
+                        tokens.cache_write,
+                    ))
+                    .style(Style::default().fg(app.theme.metrics.rate)),
+                    HourlyColumn::Total => total_tokens_cell(tokens.total(), &app.theme),
+                    HourlyColumn::Cost => Cell::from(format_cost(cost))
+                        .style(Style::default().fg(app.theme.metrics.cost)),
+                    HourlyColumn::CostPerMillion => {
+                        Cell::from(format_cost_per_million(cost, tokens.total()))
+                            .style(Style::default().fg(app.theme.metrics.secondary_cost))
+                    }
                 }
-                HourlyColumn::Output => Cell::from(format_tokens(hour.tokens.displayed_output()))
-                    .style(metric_output_style),
-                HourlyColumn::CacheRead => {
-                    Cell::from(format_tokens(hour.tokens.cache_read)).style(metric_cache_read_style)
-                }
-                HourlyColumn::CacheWrite => Cell::from(format_tokens(hour.tokens.cache_write))
-                    .style(metric_cache_write_style),
-                HourlyColumn::CacheRate => Cell::from(format_cache_hit_rate(
-                    hour.tokens.cache_read,
-                    hour.tokens.input,
-                    hour.tokens.cache_write,
-                ))
-                .style(Style::default().fg(app.theme.metrics.rate)),
-                HourlyColumn::Total => total_tokens_cell(hour.tokens.total(), &app.theme),
-                HourlyColumn::Cost => Cell::from(format_cost(hour.cost))
-                    .style(Style::default().fg(app.theme.metrics.cost)),
-                HourlyColumn::CostPerMillion => {
-                    Cell::from(format_cost_per_million(hour.cost, hour.tokens.total()))
-                        .style(Style::default().fg(app.theme.metrics.secondary_cost))
-                }
-            }
-        };
+            };
         let cells: Vec<Cell> = columns
             .iter()
             .map(|column| cell_for_column(*column))
@@ -439,11 +504,15 @@ fn render_table(
     }
 
     let data_rows_shown = data_idx - start;
-    let measured = artifacts.measure_main_list(
-        app.list_interaction_for_render(),
-        data_rows_shown.max(1),
-        app.current_list_len(),
-    );
+    let measured = if detail.is_some() {
+        interaction
+    } else {
+        artifacts.measure_main_list(
+            app.list_interaction_for_render(),
+            data_rows_shown.max(1),
+            hourly_len,
+        )
+    };
 
     let widths = table_layout.widths;
 
@@ -592,7 +661,7 @@ mod tests {
 
     #[test]
     fn tight_hourly_layout_keeps_hour_and_total() {
-        let layout = hourly_table_layout(21, HOUR_MIN_WIDTH, false, 40);
+        let layout = hourly_table_layout(21, Some(HOUR_MIN_WIDTH), false, 40);
 
         assert_eq!(
             layout.columns,
@@ -603,7 +672,7 @@ mod tests {
 
     #[test]
     fn hourly_layout_adds_cost_before_secondary_columns() {
-        let layout = hourly_table_layout(32, HOUR_MIN_WIDTH, false, 40);
+        let layout = hourly_table_layout(32, Some(HOUR_MIN_WIDTH), false, 40);
 
         assert_eq!(
             layout.columns,
@@ -613,7 +682,7 @@ mod tests {
 
     #[test]
     fn hourly_layout_stops_at_wide_client_after_cost() {
-        let layout = hourly_table_layout(44, HOUR_MIN_WIDTH, false, 40);
+        let layout = hourly_table_layout(44, Some(HOUR_MIN_WIDTH), false, 40);
 
         assert!(layout.columns.contains(&HourlyColumn::Cost));
         assert!(!layout.columns.contains(&HourlyColumn::Client));
@@ -622,7 +691,7 @@ mod tests {
 
     #[test]
     fn hourly_layout_does_not_skip_client_to_show_turn_or_messages() {
-        let layout = hourly_table_layout(45, HOUR_MIN_WIDTH, true, 40);
+        let layout = hourly_table_layout(45, Some(HOUR_MIN_WIDTH), true, 40);
 
         assert_eq!(
             layout.columns,
@@ -635,7 +704,7 @@ mod tests {
 
     #[test]
     fn hourly_layout_adds_secondary_columns_before_total_and_cost() {
-        let layout = hourly_table_layout(72, HOUR_MIN_WIDTH, true, 20);
+        let layout = hourly_table_layout(72, Some(HOUR_MIN_WIDTH), true, 20);
 
         assert_eq!(layout.columns[0], HourlyColumn::Hour);
         assert!(layout.columns.contains(&HourlyColumn::Client));
@@ -649,7 +718,7 @@ mod tests {
 
     #[test]
     fn hourly_layout_uses_measured_client_width_when_selected() {
-        let layout = hourly_table_layout(100, HOUR_MIN_WIDTH, true, 16);
+        let layout = hourly_table_layout(100, Some(HOUR_MIN_WIDTH), true, 16);
         let client_index = layout
             .columns
             .iter()
@@ -706,8 +775,12 @@ mod tests {
             .into_owned();
 
             for width in [21, 120] {
-                let layout =
-                    hourly_table_layout(width, display_width(&label), false, CLIENT_MIN_WIDTH);
+                let layout = hourly_table_layout(
+                    width,
+                    Some(display_width(&label)),
+                    false,
+                    CLIENT_MIN_WIDTH,
+                );
                 assert_eq!(
                     layout.width_for(HourlyColumn::Hour),
                     if locale == "zh-CN" { 8 } else { 7 }

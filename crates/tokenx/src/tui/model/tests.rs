@@ -1686,6 +1686,71 @@ fn test_handle_key_navigation_boundary() {
 }
 
 #[test]
+fn hourly_clients_are_scoped_and_scroll_independently_without_refresh() {
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut app = make_app_with_model_projection(tokenx_engine::GroupBy::Model);
+    app.switch_tab(Tab::Hourly);
+    let mut frame = crate::tui::TuiFrame::new(app);
+    let hour = frame.model().usage().hourly[0].datetime;
+    let outer = frame.model().list_interaction_for_render();
+    frame.handle_key(key(KeyCode::Enter));
+    let detail = frame.pages().hourly_detail().unwrap();
+    assert_eq!(detail.hour, hour);
+    assert_eq!(detail.rows.len(), 2);
+    assert_eq!(detail.rows[0].client, ClientId::Claude);
+    assert_eq!(detail.rows[0].tokens.total(), 40);
+    assert_eq!(detail.rows[1].tokens.total(), 33);
+    for width in [36, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
+        let rendered = terminal.draw(|f| frame.render(f)).unwrap();
+        let text: String = rendered
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in ["Claude", "Codex", "Total"] {
+            assert!(text.contains(label), "{width} {text}")
+        }
+        if width == 120 {
+            assert!(text.contains("2 clients"), "{text}");
+            assert!(text.contains("esc:back"));
+        }
+        assert_eq!(frame.model().list_interaction_for_render(), outer);
+    }
+    frame.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(
+        frame.pages().hourly_detail().unwrap().interaction.selected,
+        1
+    );
+    frame.handle_key(key(KeyCode::Char('v')));
+    assert_eq!(frame.pages().hourly_mode(), HourlyViewMode::Table);
+    frame.handle_key(key(KeyCode::Esc));
+    assert!(frame.pages().hourly_detail().is_none());
+    assert_eq!(frame.model().selected_index(), outer.selected);
+    frame.handle_key(key(KeyCode::Enter));
+    for ch in "sclaude ".chars() {
+        frame.handle_key(key(KeyCode::Char(ch)));
+    }
+    frame.handle_key(key(KeyCode::Enter));
+    let detail = frame.pages().hourly_detail().unwrap();
+    assert_eq!(detail.rows.len(), 1);
+    assert_eq!(detail.rows[0].client, ClientId::Codex);
+    assert!(frame.model_mut().take_refresh_requests().is_empty());
+    frame.model_mut().install_generation_fixture(
+        tokenx_engine::FrozenUsageIndex::new(),
+        Vec::new(),
+        Default::default(),
+    );
+    frame.reconcile_generation();
+    assert!(frame.pages().hourly_detail().is_none());
+    assert_eq!(
+        frame.model().status_message.as_deref(),
+        Some("Selected hour is no longer available")
+    );
+}
+
+#[test]
 fn hourly_profile_key_scrolls_text_viewport_without_table_selection() {
     let mut app = make_app();
     let mut state = crate::tui::page_state::PageStates::default();
