@@ -156,7 +156,8 @@ fn read_full(
         input_record_cache::input_file_identity_from_open_file(&file).map_err(|error| {
             SessionParseError::at_path(path, "inspect Claude input identity", error)
         })?;
-    let mut reader = BufReader::new(file);
+    let mut reader = super::transcript_reader(path, file)
+        .map_err(|error| SessionParseError::at_path(path, "open Claude transcript", error))?;
     let scan = decode::parse_claude_reader(
         path,
         &mut reader,
@@ -164,7 +165,7 @@ fn read_full(
         ClaudeParseState::new(path)?,
         Vec::new(),
         0,
-        hash.then(Sha256::new),
+        (hash && !super::is_archive(path)).then(Sha256::new),
         Some(cancellation),
     )?;
     Ok((scan, identity))
@@ -362,6 +363,7 @@ fn finish_scan(
                 if current == snapshot
                     && snapshot.primary_identity() == Some(identity)
                     && (scan.interrupted.is_some()
+                        || super::is_archive(&unit.path)
                         || snapshot.primary_size() == Some(scan.consumed_offset)) =>
             {
                 match policy.fingerprint_from_snapshot(&snapshot) {
@@ -404,7 +406,7 @@ fn finish_scan(
     let mut plan = fingerprint.filter(|_| cacheable).map(|fingerprint| {
         CacheWritePlan::new(&unit.path, unit.decoder.version(), fingerprint, None)
     });
-    if scan.ends_with_newline {
+    if scan.ends_with_newline && !super::is_archive(&unit.path) {
         if let Some(write) = plan.take() {
             let prefix_hash = scan.content_hash.ok_or_else(|| {
                 InputPipelineError::contract(

@@ -165,6 +165,7 @@ struct OmpTitleSlot {
 
 #[derive(Debug, Deserialize)]
 struct SessionEntry {
+    agent: Option<serde_json::Value>,
     #[serde(rename = "type")]
     entry_type: String,
     id: Option<String>,
@@ -828,7 +829,7 @@ fn parse_file(
         .and_then(|stem| stem.to_str())
         .map(str::to_string);
     let parent_scan = parent_task_agent_index.parent_scan_for_child(path);
-    let subagent_label = match child_stem.as_deref() {
+    let mut subagent_label = match child_stem.as_deref() {
         Some(stem) => {
             if let Some(label) = normalize_omp_advisor_label(stem) {
                 Some(label)
@@ -913,6 +914,15 @@ fn parse_file(
             }
         };
 
+        if entry.entry_type == "session_init" && subagent_label.is_none() {
+            subagent_label = entry
+                .agent
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .and_then(normalize_omp_agent_label);
+        }
         if entry.entry_type != "message" {
             continue;
         }
@@ -984,7 +994,7 @@ fn parse_file(
         parsed.set_billing_provider(message.provider.as_deref());
         parsed.dedup_key =
             message_dedup_key(entry.id.as_deref(), message.response_id.as_deref(), &parsed);
-        parsed.is_main_session = is_main_session;
+        parsed.is_main_session = is_main_session && subagent_label.is_none();
         parsed.set_workspace(workspace_key.clone(), workspace_label.clone());
         parsed.agent = subagent_label
             .as_deref()
@@ -1093,6 +1103,23 @@ mod tests {
             assert_eq!(record.dedup_key, None);
             assert_eq!(record.tokens.total(), 35);
         }
+    }
+
+    #[test]
+    fn session_init_names_the_agent_independently_of_the_task_filename() {
+        let content = format!(
+            "{}\n{}\n{}",
+            serde_json::json!({"type":"session","id":"child"}),
+            serde_json::json!({"type":"session_init","agent":" scout "}),
+            identity_entry()
+        );
+        let file = create_test_file(&content);
+        let row = parse_omp_file(file.path()).unwrap().messages.pop().unwrap();
+        assert_eq!(
+            row.agent.as_deref(),
+            normalize_omp_agent_label("scout").as_deref()
+        );
+        assert!(!row.is_main_session);
     }
 
     #[test]

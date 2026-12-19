@@ -130,6 +130,6 @@ pub(super) fn transcript_session_id(path: &Path) -> Option<&str> {
     if parent.file_name().and_then(|name| name.to_str()) == Some("subagents") {
         parent.parent()?.file_name()?.to_str()
     } else {
-        path.file_stem()?.to_str()
+        super::transcript_stem(path)
     }
 }

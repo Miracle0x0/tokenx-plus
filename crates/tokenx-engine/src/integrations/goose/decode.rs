@@ -55,10 +55,13 @@ fn parse_created_at(s: &str) -> Option<i64> {
 }
 
 pub fn parse_goose_sqlite(db_path: &Path) -> SessionParseResult<ScannedInput> {
-    let conn = open_readonly_sqlite(db_path).map_err(|source| {
+    let mut conn = open_readonly_sqlite(db_path).map_err(|source| {
         SessionParseError::at_path(db_path, "open Goose database read-only", source)
     })?;
 
+    let conn = conn
+        .transaction()
+        .map_err(|error| SessionParseError::new("start Goose snapshot", error))?;
     let query = r#"
         SELECT
             id,
@@ -221,11 +224,176 @@ pub fn parse_goose_sqlite(db_path: &Path) -> SessionParseResult<ScannedInput> {
             },
             0.0,
         );
+        msg.is_aggregate = true;
         msg.billing_provider = billing;
         msg.dedup_key = Some(crate::records::dedup_hash_str(session_id));
         scanned.messages.push(msg);
     }
+    if scanned.interrupted.is_none() {
+        let sessions = scanned.messages.len();
+        if let Err(error) = date_calls(&conn, &mut scanned) {
+            scanned.messages.truncate(sessions);
+            scanned.interrupted = Some(InputFailure::new(
+                "read Goose usage ledger",
+                error.to_string(),
+            ));
+        }
+    }
     Ok(scanned)
+}
+
+struct LedgerState {
+    index: usize,
+    remaining: Option<TokenBreakdown>,
+    has_calls: bool,
+}
+
+fn date_calls(conn: &rusqlite::Connection, scanned: &mut ScannedInput) -> rusqlite::Result<()> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ledger')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id,session_id,created_timestamp,model,input_tokens,output_tokens,total_tokens
+        FROM usage_ledger WHERE cost_source IS NOT 'carried_forward'",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut sessions: std::collections::HashMap<_, _> = scanned
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, msg)| {
+            (
+                msg.session_id.clone(),
+                LedgerState {
+                    index,
+                    remaining: Some(msg.tokens.clone()),
+                    has_calls: false,
+                },
+            )
+        })
+        .collect();
+    while let Some(row) = rows.next()? {
+        let Ok((id, session, time, model, input, output, total)) = decode_call(row) else {
+            scanned
+                .rejections
+                .record(RecordRejectionReason::MalformedRecord);
+            continue;
+        };
+        let Some(state) = sessions.get_mut(session.trim()) else {
+            continue;
+        };
+        let Some(remaining) = &mut state.remaining else {
+            continue;
+        };
+        let Some(timestamp) = time.filter(|t| *t > 0).and_then(|t| t.checked_mul(1000)) else {
+            scanned
+                .rejections
+                .record(RecordRejectionReason::MissingTimestamp);
+            continue;
+        };
+        let Some(io) = input.checked_add(output) else {
+            scanned
+                .rejections
+                .record(RecordRejectionReason::MalformedRecord);
+            continue;
+        };
+        if input < 0 || output < 0 || total.is_some_and(|t| t < io) {
+            scanned
+                .rejections
+                .record(RecordRejectionReason::MalformedRecord);
+            continue;
+        }
+        let reasoning = total.unwrap_or(io) - io;
+        if io == 0 && reasoning == 0 {
+            continue;
+        }
+        if remaining.input < input || remaining.output < output || remaining.reasoning < reasoning {
+            // An inconsistent ledger cannot redistribute the session's authoritative counters.
+            state.remaining = None;
+            scanned
+                .rejections
+                .record(RecordRejectionReason::MalformedRecord);
+            continue;
+        }
+        remaining.input -= input;
+        remaining.output -= output;
+        remaining.reasoning -= reasoning;
+        state.has_calls = true;
+        let source = &scanned.messages[state.index];
+        let model = model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&source.model_id);
+        let provider = provider_identity::observed_provider_id(
+            source.billing_provider.as_deref().unwrap_or_default(),
+            model,
+        );
+        let mut call = UsageRecord::new(
+            model,
+            provider,
+            &source.session_id,
+            timestamp,
+            TokenBreakdown {
+                input,
+                output,
+                reasoning,
+                ..Default::default()
+            },
+            0.0,
+        );
+        call.billing_provider = source.billing_provider.clone();
+        call.dedup_key = Some(crate::records::dedup_hash_str(&format!(
+            "goose:{}:{id}",
+            source.session_id
+        )));
+        scanned.messages.push(call);
+    }
+    // Commit allocations only after a successful scan. A failed read leaves
+    // the complete session rows available with a partial-input diagnostic.
+    for state in sessions.values() {
+        if let Some(tokens) = &state.remaining {
+            let session = &mut scanned.messages[state.index];
+            session.tokens = tokens.clone();
+            if state.has_calls {
+                session.message_count = 0;
+            }
+        }
+    }
+    scanned.messages.retain(|msg| {
+        if msg.is_aggregate {
+            msg.tokens.total() > 0
+        } else {
+            sessions[&msg.session_id].remaining.is_some()
+        }
+    });
+    Ok(())
+}
+
+type LedgerRow = (
+    i64,
+    String,
+    Option<i64>,
+    Option<String>,
+    i64,
+    i64,
+    Option<i64>,
+);
+fn decode_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+        row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
+        row.get(6)?,
+    ))
 }
 
 fn invalid_at_path(
@@ -314,6 +482,42 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn ledger_dates_calls_once_and_keeps_unaccounted_usage_at_session_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let conn = create_goose_db(&path);
+        conn.execute_batch(r#"
+            INSERT INTO sessions VALUES('s','{"model_name":"gpt-5"}','openai','2026-12-03 12:00:00',150,120,30,NULL,NULL,NULL);
+            CREATE TABLE usage_ledger(id INTEGER PRIMARY KEY,session_id TEXT,created_timestamp INTEGER,model TEXT,input_tokens INTEGER,output_tokens INTEGER,total_tokens INTEGER,cost_source TEXT);
+            INSERT INTO usage_ledger VALUES(1,'s',1796385600,'gpt-5.1',80,20,100,'api'),
+              (2,'s',1796385600,NULL,40,10,50,'carried_forward');"#).unwrap();
+        let scanned = parse_goose_sqlite(&path).unwrap();
+        assert_eq!(scanned.messages.len(), 2);
+        assert_eq!(scanned.messages[0].tokens.total(), 50);
+        assert_eq!(scanned.messages[0].message_count, 0);
+        assert!(scanned.messages[0].is_aggregate);
+        assert_eq!(scanned.messages[1].model_id.as_ref(), "gpt-5.1");
+        assert_eq!(scanned.messages[1].tokens.total(), 100);
+        assert_eq!(scanned.messages[1].timestamp, 1796385600000);
+        conn.execute_batch("UPDATE usage_ledger SET cost_source='api' WHERE id=2;")
+            .unwrap();
+        let complete = parse_goose_sqlite(&path).unwrap();
+        assert_eq!(complete.messages.len(), 2);
+        assert!(complete.messages.iter().all(|msg| !msg.is_aggregate));
+        conn.execute_batch("UPDATE usage_ledger SET input_tokens=41,total_tokens=51 WHERE id=2;")
+            .unwrap();
+        let conflict = parse_goose_sqlite(&path).unwrap();
+        assert_eq!(conflict.rejections.total(), 1);
+        assert_eq!(conflict.messages.len(), 1);
+        assert_eq!(conflict.messages[0].tokens.total(), 150);
+        conn.execute_batch("DROP TABLE usage_ledger; CREATE TABLE usage_ledger(id INTEGER);")
+            .unwrap();
+        let partial = parse_goose_sqlite(&path).unwrap();
+        assert!(partial.interrupted.is_some());
+        assert_eq!(partial.messages[0].tokens.total(), 150);
     }
 
     #[test]

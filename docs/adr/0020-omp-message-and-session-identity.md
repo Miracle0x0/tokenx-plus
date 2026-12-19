@@ -42,7 +42,9 @@ a child even when the sibling parent JSONL is absent. The recognized layout
 uses a valid UTC timestamp in `YYYY-MM-DDTHH-MM-SS[-mmm]Z` form and a UUID
 or eight hexadecimal digits.
 Existing parent-task metadata, Advisor, and Swarm rules still supply agent
-identity; the directory alone does not invent an agent label. Parent transcript
+identity. When those sources provide no label, a nonblank `session_init.agent`
+identifies the child agent for subsequent messages. The directory alone
+does not invent an agent label. Parent transcript
 creation, deletion, and modification remain input-cache dependencies.
 
 The scan root remains `~/.omp/agent/sessions`, with additional roots supplied by

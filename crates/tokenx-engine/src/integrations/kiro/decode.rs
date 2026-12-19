@@ -812,21 +812,32 @@ pub fn parse_kiro_sqlite(db_path: &Path) -> SessionParseResult<ScannedInput> {
         let workspace_key = normalize_workspace_key(&cwd);
         let workspace_label = workspace_key.as_deref().and_then(workspace_label_from_key);
 
-        let history = parsed.history.unwrap_or_default();
-        for (index, turn) in history.into_iter().enumerate() {
-            let turn = match serde_json::from_str::<KiroDbTurn>(turn.get()) {
-                Ok(turn) => turn,
-                Err(_error) => {
-                    scanned
-                        .rejections
-                        .record(RecordRejectionReason::MalformedRecord);
-                    continue;
-                }
-            };
-            let Some(meta) = turn.request_metadata else {
-                continue;
-            };
-
+        let mut history: Vec<_> = parsed
+            .history
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter_map(
+                |(index, raw)| match serde_json::from_str::<KiroDbTurn>(raw.get()) {
+                    Ok(turn) => turn.request_metadata.map(|meta| (index, meta)),
+                    Err(_) => {
+                        scanned
+                            .rejections
+                            .record(RecordRejectionReason::MalformedRecord);
+                        None
+                    }
+                },
+            )
+            .collect();
+        if let Some(snapshot) = parsed.user_turn_metadata {
+            match serde_json::from_str::<RequestSnapshot>(snapshot.get()) {
+                Ok(snapshot) => recover_context(&mut history, &snapshot.requests),
+                Err(_) => scanned
+                    .rejections
+                    .record(RecordRejectionReason::MalformedRecord),
+            }
+        }
+        for (index, meta) in history {
             let ctx_pct = meta.context_usage_percentage.unwrap_or(0.0);
             let response_size = meta.response_size.unwrap_or(0);
             if !ctx_pct.is_finite() || ctx_pct < 0.0 {
@@ -927,8 +938,11 @@ pub fn parse_kiro_sqlite(db_path: &Path) -> SessionParseResult<ScannedInput> {
 }
 
 #[derive(Debug, Deserialize)]
-struct KiroDbConversation {
-    history: Option<Vec<Box<RawValue>>>,
+struct KiroDbConversation<'a> {
+    #[serde(borrow)]
+    history: Option<Vec<&'a RawValue>>,
+    #[serde(borrow)]
+    user_turn_metadata: Option<&'a RawValue>,
     model_info: Option<KiroModelInfo>,
 }
 
@@ -939,10 +953,97 @@ struct KiroDbTurn {
 
 #[derive(Debug, Deserialize)]
 struct KiroDbRequestMetadata {
+    // Optional identity evidence never gates a self-contained history row.
+    request_id: Option<Value>,
+    message_id: Option<Value>,
     context_usage_percentage: Option<f64>,
     response_size: Option<usize>,
     request_start_timestamp_ms: Option<i64>,
     stream_end_timestamp_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct RequestSnapshot {
+    #[serde(default)]
+    requests: Vec<SnapshotReading>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotReading {
+    request_id: Option<Value>,
+    message_id: Option<Value>,
+    context_usage_percentage: Option<f64>,
+}
+
+// Even rows lacking a percentage contribute to identity ambiguity. Snapshot
+// readings enrich existing requests only, never add turns or replace zeros.
+fn recover_context(history: &mut [(usize, KiroDbRequestMetadata)], requests: &[SnapshotReading]) {
+    if requests.is_empty()
+        || history
+            .iter()
+            .all(|(_, m)| m.context_usage_percentage.is_some())
+    {
+        return;
+    }
+    fn unique_indices<'a>(
+        ids: impl Iterator<Item = Option<&'a str>>,
+    ) -> HashMap<&'a str, Option<usize>> {
+        let mut indices = HashMap::new();
+        for (i, id) in ids.enumerate() {
+            if let Some(id) = id.filter(|s| !s.trim().is_empty()) {
+                indices
+                    .entry(id)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(i));
+            }
+        }
+        indices
+    }
+    let request_ids = unique_indices(
+        requests
+            .iter()
+            .map(|m| m.request_id.as_ref().and_then(Value::as_str)),
+    );
+    let message_ids = unique_indices(
+        requests
+            .iter()
+            .map(|m| m.message_id.as_ref().and_then(Value::as_str)),
+    );
+    let history_requests = unique_indices(
+        history
+            .iter()
+            .map(|(_, m)| m.request_id.as_ref().and_then(Value::as_str)),
+    );
+    let history_messages = unique_indices(
+        history
+            .iter()
+            .map(|(_, m)| m.message_id.as_ref().and_then(Value::as_str)),
+    );
+    let mut recovered = Vec::new();
+    for (id, index) in history_requests {
+        let Some(i) = index else { continue };
+        let meta = &history[i].1;
+        let (Some(Some(j)), Some(message)) = (
+            request_ids.get(id),
+            meta.message_id.as_ref().and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if meta.context_usage_percentage.is_none()
+            && history_messages.get(message) == Some(&Some(i))
+            && message_ids.get(message) == Some(&Some(*j))
+        {
+            if let Some(pct) = requests[*j]
+                .context_usage_percentage
+                .filter(|p| (0.0..=100.0).contains(p))
+            {
+                recovered.push((i, pct));
+            }
+        }
+    }
+    for (i, pct) in recovered {
+        history[i].1.context_usage_percentage = Some(pct);
+    }
 }
 
 #[cfg(test)]
@@ -1338,6 +1439,47 @@ not json
         assert_eq!(messages[0].timestamp, 1770983426000);
         assert_eq!(messages[0].tokens.input, 100);
         assert_eq!(messages[0].tokens.output, 10);
+    }
+
+    #[test]
+    fn sqlite_context_requires_two_unique_matching_ids_and_a_missing_reading() {
+        use serde_json::json;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("data.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE conversations_v2 (key TEXT, conversation_id TEXT, value TEXT)",
+            [],
+        )
+        .unwrap();
+        let row = json!({"request_id":"r","message_id":"m","response_size":40,"request_start_timestamp_ms":1770983426000_i64});
+        let snapshot = json!({"request_id":"r","message_id":"m","context_usage_percentage":10});
+        for (name, pct, duplicate, expected) in [
+            ("missing", None, None, 100),
+            ("zero", Some(0), None, 0),
+            ("present", Some(3), None, 30),
+            ("dup request", None, Some(("r", "other")), 0),
+            ("dup message", None, Some(("other", "m")), 0),
+        ] {
+            let mut meta = row.clone();
+            meta["context_usage_percentage"] = json!(pct);
+            let mut requests = vec![snapshot.clone()];
+            if let Some((request, message)) = duplicate {
+                requests.push(json!({"request_id":request,"message_id":message}));
+            }
+            let value = json!({"model_info":{"model_id":"gpt-5","context_window_tokens":1000},
+                "history":[{"request_metadata":meta}],"user_turn_metadata":{"requests":requests}});
+            conn.execute(
+                "INSERT INTO conversations_v2 VALUES ('/work',?1,?2)",
+                params![name, value.to_string()],
+            )
+            .unwrap();
+            let records = parse_kiro_sqlite(&path);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].tokens.input, expected, "{name}");
+            assert_eq!(records[0].tokens.output, 10);
+            conn.execute("DELETE FROM conversations_v2", []).unwrap();
+        }
     }
 
     #[test]

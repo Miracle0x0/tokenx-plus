@@ -7,7 +7,7 @@ pub(crate) mod ownership;
 mod ownership_tests;
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -22,9 +22,35 @@ use crate::integrations::{
     InputDiscoveryError, IntegrationDriver, ParseContext, ParsedBatchInput, ParsedUnit, SourceSpec,
 };
 
+fn is_archive(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".jsonl.zst"))
+}
+
+pub(crate) fn transcript_stem(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?;
+    if is_archive(path) {
+        Path::new(stem).file_stem()?.to_str()
+    } else {
+        stem.to_str()
+    }
+}
+
+fn transcript_reader(path: &Path, file: std::fs::File) -> std::io::Result<Box<dyn BufRead>> {
+    if is_archive(path) {
+        Ok(Box::new(BufReader::new(zstd::stream::read::Decoder::new(
+            file,
+        )?)))
+    } else {
+        Ok(Box::new(BufReader::new(file)))
+    }
+}
+
 const SOURCE: SourceSpec = SourceSpec::home(
     ".claude/projects",
-    crate::integrations::SourceMatcher::new(crate::integrations::source_matchers::jsonl),
+    crate::integrations::SourceMatcher::new(|path| {
+        crate::integrations::source_matchers::jsonl(path) || is_archive(path)
+    }),
 );
 
 pub(crate) struct Driver;
@@ -41,9 +67,22 @@ impl IntegrationDriver for Driver {
         roots.extend(source_discovery::extra_roots_for_client(client, ctx)?);
         roots.push(ctx.home_dir.join(".claude/transcripts"));
 
+        let mut paths = source_discovery::scan_roots(ctx, roots, SOURCE.matcher())?;
+        // Compare siblings in the same inventory, including records without a message ID.
+        let mut archived = paths
+            .iter()
+            .filter(|p| is_archive(p))
+            .map(|path| path.with_extension(""))
+            .collect::<std::collections::HashSet<_>>();
+        if !archived.is_empty() {
+            for path in &paths {
+                archived.remove(path);
+            }
+            paths.retain(|path| !is_archive(path) || archived.contains(&path.with_extension("")));
+        }
         let units = source_discovery::input_units_from_paths(
             client,
-            source_discovery::scan_roots(ctx, roots, SOURCE.matcher())?,
+            paths,
             FingerprintPolicy::ClaudeCodeWithHome {
                 home_dir: ctx.home_dir.to_path_buf(),
                 parent_session_path: None,
@@ -133,7 +172,7 @@ enum FlatParentResolution {
 }
 
 fn configure_claude_parent_dependency(mut unit: DiscoveredInput) -> DiscoveredInput {
-    let Some(stem) = unit.path.file_stem().and_then(|stem| stem.to_str()) else {
+    let Some(stem) = transcript_stem(&unit.path) else {
         return unit;
     };
     if !stem.starts_with("agent-") {
@@ -164,10 +203,11 @@ fn configure_claude_parent_dependency(mut unit: DiscoveredInput) -> DiscoveredIn
 }
 
 fn resolve_flat_parent_dependency(path: &std::path::Path) -> FlatParentResolution {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(reader) = std::fs::File::open(path).and_then(|file| transcript_reader(path, file))
+    else {
         return FlatParentResolution::Unresolved;
     };
-    for line in BufReader::new(file).lines() {
+    for line in reader.lines() {
         let Ok(line) = line else {
             return FlatParentResolution::Unresolved;
         };
@@ -679,6 +719,78 @@ mod tests {
     }
 
     #[test]
+    fn archived_sessions_preserve_identity_and_only_cache_complete_scans() {
+        let home = tempfile::tempdir().unwrap();
+        let plain = home.path().join(".claude/transcripts/conversation.jsonl");
+        let archive = plain.with_extension("jsonl.zst");
+        let text = r#"{"type":"assistant","timestamp":"2026-12-01T12:00:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":12,"output_tokens":3}}}"#;
+        write_file(&plain, text);
+        let mut data = zstd::encode_all(format!("{text}\n").as_bytes(), 1).unwrap();
+        std::fs::write(&archive, &data).unwrap();
+        let discover = || {
+            DRIVER
+                .discover_inputs(&scan_context(home.path(), &Default::default()))
+                .unwrap()
+        };
+        let units = discover();
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].path, plain);
+        std::fs::remove_file(plain).unwrap();
+        let unit = discover_unit(home.path(), &archive);
+        let mut cache = input_record_cache::InputRecordShardStore::default();
+        let (records, health) = scan_and_fold(unit.clone(), &mut cache);
+        assert_eq!(health.rejections.total(), 0);
+        assert_eq!(records[0].tokens.total(), 15);
+        assert_eq!(records[0].session_id.as_ref(), "conversation");
+        let crate::integrations::CacheHitPlan::Hit(hit) = DRIVER
+            .plan_cache_hit(crate::integrations::test_prepare(unit.clone()), &cache)
+            .unwrap()
+        else {
+            panic!("archive should be cached")
+        };
+        assert_eq!(fold_cache_hit(hit, &mut cache).0.len(), 1);
+        data.extend_from_slice(b"broken frame");
+        std::fs::write(&archive, data).unwrap();
+        let (records, health) = scan_and_fold(unit.clone(), &mut cache);
+        assert_eq!(records.len(), 1);
+        assert!(matches!(
+            health.status,
+            crate::input_health::InputStatus::Partial { .. }
+        ));
+        assert!(cache
+            .get_meta(&archive, unit.decoder.version())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn compressed_parent_supplies_agent_identity_to_archived_child() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude/projects/project-a");
+        let path = project.join("agent-abc1.jsonl.zst");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            &path,
+            zstd::encode_all(sidechain("main", "abc1").as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        let parent = project.join("main.jsonl.zst");
+        std::fs::write(
+            &parent,
+            zstd::encode_all(explore_parent("abc1").as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        let unit = discover_unit(home.path(), &path);
+        assert!(unit.digest_paths().contains(&parent));
+        assert!(unit
+            .digest_paths()
+            .contains(&project.join("agent-abc1.meta.json")));
+        let (records, _) = scan_and_fold(unit, &mut Default::default());
+        assert_eq!(records[0].agent.as_deref(), Some("Claude Explore"));
+        assert_eq!(ownership::transcript_session_id(&parent), Some("main"));
+    }
+
+    #[test]
     fn claude_unit_digest_paths_include_meta_sidecar() {
         let home = tempfile::TempDir::new().unwrap();
         let session_path = home
@@ -712,6 +824,7 @@ mod tests {
         let mut expected = vec![
             session_path.clone(),
             session_path.with_file_name("agent-mirror1.meta.json"),
+            parent_path.with_extension("jsonl.zst"),
             parent_path,
         ];
         expected.sort_unstable();

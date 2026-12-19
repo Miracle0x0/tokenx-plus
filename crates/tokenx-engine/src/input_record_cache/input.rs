@@ -342,13 +342,17 @@ impl InputPolicy {
 
     pub(crate) fn claude_code(path: &Path, parent_session_path: Option<PathBuf>) -> Self {
         let mut related = Vec::new();
-        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+        if let Some(stem) = crate::integrations::claude::transcript_stem(path) {
             related.push((
                 ".meta.json".to_string(),
                 path.with_file_name(format!("{stem}.meta.json")),
             ));
         }
         if let Some(parent_session_path) = parent_session_path {
+            related.push((
+                "parent-archive".to_string(),
+                parent_session_path.with_extension("jsonl.zst"),
+            ));
             related.push(("parent-session".to_string(), parent_session_path));
         }
         Self::with_related(path, related)

@@ -13,6 +13,11 @@ and a newer cost-state snapshot replaces the previous one completely.
 
 ## Decision
 
+A live `.jsonl` owns its name when a `.jsonl.zst` sibling exists. Stream
+archives through the same record decoder and cache complete results without
+append checkpoints. Both names imply the same session, ownership and metadata
+sidecar. Child fingerprints include both possible parent files.
+
 A complete newline-terminated scan may store a checkpoint with its consumed
 offset, full prefix SHA-256, parser state, provider evidence, and last decoded
 cost-state snapshot. The record body stores raw per-file merged observations

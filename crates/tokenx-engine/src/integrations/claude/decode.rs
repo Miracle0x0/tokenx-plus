@@ -413,7 +413,7 @@ fn resolve_subagent_name(
     entry_agent_id: Option<&str>,
     project_resolver: &ClaudeProjectResolver,
 ) -> SessionParseResult<String> {
-    let stem = match path.file_stem().and_then(|s| s.to_str()) {
+    let stem = match super::transcript_stem(path) {
         Some(s) => s,
         None => {
             return Err(SessionParseError::at_path(
@@ -489,7 +489,7 @@ fn resolve_subagent_name(
 }
 
 pub(super) fn is_workflow_journal(path: &Path) -> bool {
-    path.file_name().and_then(|name| name.to_str()) == Some("journal.jsonl")
+    super::transcript_stem(path) == Some("journal")
         && path.ancestors().any(|ancestor| {
             ancestor.file_name().and_then(|name| name.to_str()) == Some("subagents")
         })
@@ -518,23 +518,20 @@ fn find_parent_session_path(
     sidechain_path: &Path,
     parent_session_id: &str,
 ) -> SessionParseResult<Option<PathBuf>> {
-    if let Some(candidate) = nested_parent_session_path(sidechain_path) {
-        match std::fs::metadata(&candidate) {
-            Ok(_) => return Ok(Some(candidate)),
-            Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(SessionParseError::at_path(
-                    &candidate,
-                    "inspect Claude parent session",
-                    source,
-                ));
-            }
+    let Some(plain) = nested_parent_session_path(sidechain_path).or_else(|| {
+        let id = Path::new(parent_session_id);
+        if id.file_name()? != id.as_os_str() {
+            return None;
         }
-    }
-
-    // Flat layout: parent dir is 1 level up
-    if let Some(project_dir) = sidechain_path.parent() {
-        let candidate = project_dir.join(format!("{}.jsonl", parent_session_id));
+        Some(
+            sidechain_path
+                .parent()?
+                .join(format!("{parent_session_id}.jsonl")),
+        )
+    }) else {
+        return Ok(None);
+    };
+    for candidate in [plain.clone(), plain.with_extension("jsonl.zst")] {
         match std::fs::metadata(&candidate) {
             Ok(_) => return Ok(Some(candidate)),
             Err(source) if source.kind() == ErrorKind::NotFound => {}
@@ -543,11 +540,10 @@ fn find_parent_session_path(
                     &candidate,
                     "inspect Claude parent session",
                     source,
-                ));
+                ))
             }
         }
     }
-
     Ok(None)
 }
 
@@ -562,7 +558,9 @@ fn find_parent_session_path(
 fn read_parent_metadata(parent_path: &Path) -> Result<ParentMetadata, ParentMetadataFailure> {
     let file = std::fs::File::open(parent_path)
         .map_err(|source| ParentMetadataFailure::from_io("open Claude parent metadata", source))?;
-    let reader = BufReader::new(file);
+    let reader = super::transcript_reader(parent_path, file).map_err(|source| {
+        ParentMetadataFailure::from_io("open Claude parent transcript", source)
+    })?;
 
     let mut project_candidates = ClaudeProjectCandidates::default();
     // tool_use.id → subagent_type
@@ -801,7 +799,8 @@ fn parse_claude_file_with_project_resolver(
 
     let file = std::fs::File::open(path)
         .map_err(|source| SessionParseError::at_path(path, "open Claude session", source))?;
-    let mut reader = BufReader::new(file);
+    let mut reader = super::transcript_reader(path, file)
+        .map_err(|source| SessionParseError::at_path(path, "open Claude transcript", source))?;
     let parsed = parse_claude_reader(
         path,
         &mut reader,
@@ -845,9 +844,7 @@ pub(crate) struct ClaudeParseState {
 
 impl ClaudeParseState {
     pub(super) fn new(path: &Path) -> SessionParseResult<Self> {
-        let session_id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
+        let session_id = super::transcript_stem(path)
             .ok_or_else(|| {
                 SessionParseError::invalid(
                     "validate Claude session input path",
@@ -1132,10 +1129,8 @@ pub(super) fn parse_claude_reader(
                     is_main_session = false;
                     session_id = parent_id.to_string();
                     parent_session_id = Some(parent_id.to_string());
-                    let stem_agent_id = path
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .and_then(sidechain_agent_id_from_stem);
+                    let stem_agent_id =
+                        super::transcript_stem(path).and_then(sidechain_agent_id_from_stem);
                     sidechain_agent_instance = entry.agent_id.clone().or(stem_agent_id);
                     let agent = match resolve_subagent_name(
                         path,
