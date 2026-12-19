@@ -19,6 +19,13 @@ provider, timestamp, session, agent, or workspace evidence stays separate.
 Missing session and agent attribution can be enriched only when the original
 snapshots establish one unambiguous owner. Display defaults are not evidence.
 
+Within an OTEL export the record and its resource can identify a directory,
+project name or repository, in descending order of strength. A unique stronger
+trace observation enriches the record. Equally strong conflicting observations
+do not propagate. Repository identities omit credentials, ports, queries and
+fragments. Direct VS Code response matches retain precedence. Cross-file
+workspace conflicts still remain separate.
+
 Token buckets use maxima across snapshots. Input is reconciled inclusively
 with cache reads before restoring the exclusive input bucket. The merged
 record is validated and priced once; impossible merged totals remain explicit

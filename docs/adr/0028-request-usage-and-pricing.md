@@ -14,6 +14,15 @@ Qwen splits cache reads from the prompt when they are a valid subset. When `tota
 
 Grok `turn_completed.usage` supplies inclusive input/output counters, optional cache and reasoning detail, call counts, and per-model totals. Per-model rows preserve model identity and must reconcile with reported turn totals. Cache subsets must fit the prompt; reasoning is bounded by output. Money fields do not participate. A durable prompt ID identifies retransmitted snapshots; the greatest recorded total wins, with the later snapshot winning ties. Without a prompt ID, separate completion records remain separate. A completed turn supersedes cumulative allocation for that user turn only. Other cumulative-only turns retain ADR 0004's allocation. Malformed authoritative completion usage is diagnosed rather than replaced with imputed usage.
 
+Grok agent-host snapshots use the same bucket contract. One snapshot per
+session directory and session ID wins by its recorded update time. Count
+dated turns and subtract their buckets from the session breakdown. Keep only
+positive, reconcilable residuals at the update time with aggregate scope.
+A sibling `updates.jsonl` identifies a legacy companion, not another snapshot.
+For parallel legacy and agent-host trees, each matching session, model and
+token breakdown can cover one legacy observation. Reconcile after shard reads
+so a removed mirror cannot erase retained usage.
+
 The ordinary, priority, and flex paths use the same inclusive-prompt 272k request rule. Explicit xAI 200k rates likewise apply to the whole request at their boundary. No rate multiplier or cross-source supplementation is inferred.
 
 [Google Gemini 3.1 Pro Preview](https://aistudio.google.com/docs/pricing#gemini-3.1-pro-preview)

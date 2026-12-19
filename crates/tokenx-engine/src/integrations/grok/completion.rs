@@ -10,15 +10,24 @@ use crate::TokenBreakdown;
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Usage {
+pub(super) struct Usage {
+    #[serde(alias = "promptTokens", alias = "input_tokens")]
     input_tokens: Option<i64>,
+    #[serde(alias = "completionTokens", alias = "output_tokens")]
     output_tokens: Option<i64>,
+    #[serde(alias = "cacheReadTokens", alias = "cache_read_input_tokens")]
     cached_read_tokens: Option<i64>,
+    #[serde(
+        alias = "cacheWriteTokens",
+        alias = "cacheCreationTokens",
+        alias = "cache_creation_input_tokens"
+    )]
     cached_write_tokens: Option<i64>,
+    #[serde(alias = "thoughtTokens", alias = "thinkingTokens")]
     reasoning_tokens: Option<i64>,
     total_tokens: Option<i64>,
     model_calls: Option<i32>,
-    model_usage: Option<BTreeMap<String, Usage>>,
+    pub(super) model_usage: Option<BTreeMap<String, Usage>>,
 }
 
 pub(super) struct ModelUsage {
@@ -83,8 +92,14 @@ pub(super) fn parse(
     let Some(raw) = value.pointer("/params/update/usage") else {
         return Ok(None);
     };
-    let usage: Usage =
-        serde_json::from_value(raw.clone()).map_err(|_| RecordRejectionReason::MalformedRecord)?;
+    let usage = Usage::deserialize(raw).map_err(|_| RecordRejectionReason::MalformedRecord)?;
+    model_rows(&usage, current_model)
+}
+
+pub(super) fn model_rows(
+    usage: &Usage,
+    current_model: Option<&str>,
+) -> Result<Option<Vec<ModelUsage>>, RecordRejectionReason> {
     if let Some(models) = usage
         .model_usage
         .as_ref()

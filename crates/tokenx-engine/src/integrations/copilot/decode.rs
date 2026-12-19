@@ -356,6 +356,7 @@ enum CopilotUsageOrigin {
 }
 
 struct TraceContext {
+    workspace: TraceWorkspace,
     model: Option<String>,
     provider: Option<String>,
     session_id: Option<String>,
@@ -457,6 +458,130 @@ fn apply_copilot_workspace_matches(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WorkspaceRank {
+    Repository,
+    Project,
+    Directory,
+}
+
+type WorkspaceEvidence = (WorkspaceRank, WorkspaceMetadata);
+
+#[derive(Default)]
+struct TraceWorkspace {
+    // Conflicting observations of equal strength cannot identify another span.
+    strongest: Option<(WorkspaceRank, Option<WorkspaceMetadata>)>,
+}
+
+impl TraceWorkspace {
+    fn observe(&mut self, observation: Option<WorkspaceEvidence>) {
+        let Some((rank, value)) = observation else {
+            return;
+        };
+        match &mut self.strongest {
+            Some((existing, _)) if *existing > rank => {}
+            Some((existing, known)) if *existing == rank => {
+                if known.as_ref() != Some(&value) {
+                    *known = None;
+                }
+            }
+            _ => self.strongest = Some((rank, Some(value))),
+        }
+    }
+}
+
+fn select_workspace(
+    own: Option<WorkspaceEvidence>,
+    trace: Option<&TraceContext>,
+) -> Option<WorkspaceMetadata> {
+    if let Some((rank, Some(workspace))) = trace.and_then(|ctx| ctx.workspace.strongest.as_ref()) {
+        if own.as_ref().is_none_or(|(local, _)| local < rank) {
+            return Some(workspace.clone());
+        }
+    }
+    own.map(|(_, workspace)| workspace)
+}
+
+fn record_workspace(record: &Value, attributes: &Map<String, Value>) -> Option<WorkspaceEvidence> {
+    let resource = record
+        .pointer("/resource/attributes")
+        .and_then(Value::as_object);
+    let pairs = record
+        .pointer("/resource/_rawAttributes")
+        .and_then(Value::as_array);
+    let first = |keys: &[&str]| {
+        first_non_empty_attr(attributes, keys)
+            .or_else(|| resource.and_then(|attrs| first_non_empty_attr(attrs, keys)))
+            .or_else(|| {
+                pairs?.iter().find_map(|pair| {
+                    let key = pair.get(0)?.as_str()?;
+                    if !keys.contains(&key) {
+                        return None;
+                    }
+                    pair.get(1)?
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+            })
+    };
+    for (rank, keys) in [
+        (
+            WorkspaceRank::Directory,
+            &[
+                "cwd",
+                "process.cwd",
+                "process.working_directory",
+                "working_directory",
+            ],
+        ),
+        (
+            WorkspaceRank::Project,
+            &[
+                "project.name",
+                "workspace.name",
+                "github.copilot.project.name",
+                "github.copilot.workspace.name",
+            ],
+        ),
+    ] {
+        if let Some(workspace) = first(keys).and_then(workspace_metadata_from_key) {
+            return Some((rank, workspace));
+        }
+    }
+    let repo = first(&[
+        "copilot_chat.repo.remote_url",
+        "github.copilot.git.repository",
+        "vcs.repository.url",
+        "git.repository",
+    ])?;
+    repository_workspace(repo).map(|w| (WorkspaceRank::Repository, w))
+}
+
+fn repository_workspace(remote: &str) -> Option<WorkspaceMetadata> {
+    let remote = remote.split(['?', '#']).next()?;
+    let (authority, path) = if let Some((_, rest)) = remote.split_once("://") {
+        rest.split_once('/')?
+    } else if let Some((host, path)) = remote
+        .split_once(':')
+        .filter(|(host, _)| !host.contains('/'))
+    {
+        (host, path)
+    } else {
+        ("", remote)
+    };
+    let host = authority.rsplit('@').next()?.split(':').next()?.trim();
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if path.is_empty() || path.contains('@') || path.chars().any(char::is_control) {
+        return None;
+    }
+    if host.is_empty() {
+        return workspace_metadata_from_key(path);
+    }
+    workspace_metadata_from_key(&format!("{}/{path}", host.to_ascii_lowercase()))
+}
+
 fn collect_trace_contexts(
     path: &Path,
     rejections: &mut RejectionSummary,
@@ -475,7 +600,8 @@ fn collect_trace_contexts(
 
             let context = contexts
                 .entry(trace_id.to_string())
-                .or_insert(TraceContext {
+                .or_insert_with(|| TraceContext {
+                    workspace: TraceWorkspace::default(),
                     model: None,
                     provider: None,
                     session_id: None,
@@ -483,6 +609,9 @@ fn collect_trace_contexts(
                     agent_name: None,
                 });
 
+            context
+                .workspace
+                .observe(record_workspace(record, attributes));
             if context.model.is_none() {
                 context.model = first_non_empty_attr(attributes, MODEL_ATTRS).map(str::to_string);
             }
@@ -714,7 +843,7 @@ fn candidate_from_attributes(
         tokens,
         dedup_key,
         agent: Some(agent.unwrap_or_else(|| "Default".to_string())),
-        workspace: None,
+        workspace: select_workspace(record_workspace(record, attributes), trace_context),
         context,
     }))
 }
@@ -1319,6 +1448,38 @@ mod tests {
         .to_string();
         line.push('\n');
         line
+    }
+
+    #[test]
+    fn otel_workspace_ranks_local_evidence_and_drops_remote_secrets() {
+        let mut span = serde_json::json!({"type":"span","traceId":"trace","spanId":"one","name":"chat", "endTime":[1775934264,0],
+            "attributes":{"gen_ai.operation.name":"chat","gen_ai.request.model":"gpt-5","gen_ai.usage.input_tokens":10},
+            "resource":{"_rawAttributes":[["copilot_chat.repo.remote_url","https://user:password@Git.Example:8443/team/demo.git?secret=x#head"]]}});
+        let check = |row: &Value, prefix: &str, expected: &str| {
+            let file = create_test_file(&format!("{prefix}{row}\n"));
+            let records = parse_copilot_file(file.path());
+            assert_eq!(records[0].workspace_key.as_deref(), Some(expected));
+        };
+        check(&span, "", "git.example/team/demo");
+        span["resource"]["attributes"] = serde_json::json!({"project.name":"project"});
+        check(&span, "", "project");
+        check(
+            &span,
+            "{\"traceId\":\"trace\",\"attributes\":{\"cwd\":\"/work/proj\"}}\n",
+            "/work/proj",
+        );
+        span["attributes"]["process.cwd"] = serde_json::json!("/local");
+        check(
+            &span,
+            "{\"traceId\":\"trace\",\"attributes\":{\"cwd\":\"/work/proj\"}}\n",
+            "/local",
+        );
+        assert_eq!(
+            repository_workspace("git@example.com:org/repo.git")
+                .unwrap()
+                .key,
+            "example.com/org/repo"
+        );
     }
 
     #[test]

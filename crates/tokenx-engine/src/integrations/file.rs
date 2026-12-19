@@ -586,7 +586,10 @@ model = "claude-sonnet-4"
         assert_eq!(messages[0].provider_id.as_ref(), "unknown");
         assert!(messages[0].tokens.total() > 0);
         assert!(cache
-            .get_meta(&session_path, COMMANDCODE_ADAPTER.decoder.version())
+            .get_meta(
+                &session_path,
+                DecoderVersion::current(DecoderId::CommandCode)
+            )
             .unwrap()
             .is_some());
 
@@ -681,7 +684,10 @@ model = "claude-sonnet-4"
         assert!(messages.is_empty());
         assert_eq!(health.failed_inputs(), 1);
         assert!(cache
-            .get_meta(&session_path, COMMANDCODE_ADAPTER.decoder.version())
+            .get_meta(
+                &session_path,
+                DecoderVersion::current(DecoderId::CommandCode)
+            )
             .unwrap()
             .is_none());
     }
@@ -857,7 +863,7 @@ model = "claude-sonnet-4"
         assert_eq!(health.failed_inputs(), 0);
         assert_eq!(health.rejected_records(), 1);
         assert!(cache
-            .get_meta(&updates_path, GROK_ADAPTER.decoder.version())
+            .get_meta(&updates_path, DecoderVersion::current(DecoderId::Grok))
             .unwrap()
             .is_none());
     }
@@ -1090,14 +1096,21 @@ model = "claude-sonnet-4"
     fn cached_file_adapters_derive_current_decoder_contracts() {
         for (actual, decoder_id) in [
             (GEMINI_ADAPTER.decoder.version(), DecoderId::Gemini),
-            (GROK_ADAPTER.decoder.version(), DecoderId::Grok),
+            (
+                crate::integrations::grok::UPDATES.decoder.version(),
+                DecoderId::Grok,
+            ),
+            (
+                crate::integrations::grok::HOST.decoder.version(),
+                DecoderId::Grok,
+            ),
             (AMP_ADAPTER.decoder.version(), DecoderId::Amp),
             (DROID_ADAPTER.decoder.version(), DecoderId::Droid),
             (KIMI_ADAPTER.decoder.version(), DecoderId::Kimi),
             (QWEN_ADAPTER.decoder.version(), DecoderId::Qwen),
             (MUX_ADAPTER.decoder.version(), DecoderId::Mux),
             (
-                COMMANDCODE_ADAPTER.decoder.version(),
+                crate::integrations::commandcode::FILES.decoder.version(),
                 DecoderId::CommandCode,
             ),
         ] {

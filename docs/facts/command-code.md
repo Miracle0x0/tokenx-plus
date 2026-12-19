@@ -4,7 +4,7 @@ Verified on 2026-07-18 against the globally installed npm package
 `command-code@0.52.1`, its bundled runtime, and the local
 `~/.commandcode` corpus. Prompt contents and credentials were not inspected.
 
-## Local storage shape
+## Legacy flat transcript storage
 
 ```text
 ~/.commandcode/
@@ -21,7 +21,7 @@ Verified on 2026-07-18 against the globally installed npm package
 The verified corpus contains 7 project directories, 11 main session files,
 11 matching checkpoint files, and 8 session metadata files.
 
-Each main session JSONL record has this top-level shape:
+Each observed flat session JSONL record has this top-level shape:
 
 ```text
 id
@@ -63,9 +63,9 @@ model: Qwen/Qwen3.7-Max-Free
 provider: command-code
 ```
 
-## Tokenx model projection
+## Legacy model projection
 
-For every discovered main transcript, the Command Code integration attaches the
+For each flat transcript, the Command Code integration attaches the
 same-stem `<session-id>.meta.json` path as an optional cache dependency. The
 metadata file may be absent; its creation, deletion, or content change alters
 the input fingerprint and invalidates an existing shard.
@@ -87,3 +87,16 @@ that result from being cached.
 
 Checkpoint JSONL files remain file-history sidecars and are not discovered as
 usage inputs.
+
+## Version 3 usage
+
+A version 3 session header supplies the session ID and working directory.
+The last entry determines the active parent chain. Assistant responses use
+their recorded model or the active branch's preceding model, timestamp and
+usage. The input counter includes cache reads and writes. Explicit zeros and
+money-only responses contribute no tokens. A tool result continues its turn.
+Entry ID plus timestamp identifies a copied response across forks.
+
+The decoder retains valid observed usage and reports partial input when
+missing or repeated entry IDs prevent reconstruction. Global configuration
+and file modification time do not supply historical model or time evidence.

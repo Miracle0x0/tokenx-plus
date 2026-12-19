@@ -1,12 +1,7 @@
 //! Command Code transcript decoder.
 //!
-//! Command Code stores local JSONL transcripts under
-//! `~/.commandcode/projects/<project>/<session>.jsonl`, but token usage is not
-//! persisted in those transcripts. We estimate assistant turns from transcript
-//! text: input is the cumulative conversation context before the assistant
-//! response, output is the assistant response content. Same-stem session
-//! metadata is the only model authority; missing model metadata retains usage
-//! under an explicitly unpriced unknown identity.
+//! Version 3 has per-response counters and an active parent chain. Flat
+//! transcripts estimate each turn from its own text and session sidecar.
 
 use crate::input_health::{InputFailure, RecordRejectionReason, ScannedInput};
 use crate::records::error::{SessionParseError, SessionParseResult};
@@ -57,6 +52,18 @@ pub fn parse_commandcode_file(path: &Path) -> SessionParseResult<ScannedInput> {
     let file = std::fs::File::open(path)
         .map_err(|error| SessionParseError::at_path(path, "open file", error))?;
 
+    let mut lines = BufReader::new(file)
+        .lines()
+        .skip_while(|line| line.as_ref().is_ok_and(|line| line.trim().is_empty()))
+        .peekable();
+    if let Some(Ok(first)) = lines.peek() {
+        if let Ok(header) = serde_json::from_str::<super::v3::Header>(first) {
+            if header.kind == "session" && header.version == 3 {
+                lines.next();
+                return super::v3::parse(path, header, lines);
+            }
+        }
+    }
     let (model_id, provider_id) = match model_from_session_metadata(path)? {
         Some(raw_model) => {
             let provider_id = crate::provider_identity::observed_provider_id("", &raw_model);
@@ -75,9 +82,8 @@ pub fn parse_commandcode_file(path: &Path) -> SessionParseResult<ScannedInput> {
     let mut session_id: Option<String> = None;
     let mut turn_input_chars = 0usize;
     let mut pending_turn_start = false;
-    let mut assistant_index = 0usize;
 
-    for (line_index, line) in BufReader::new(file).lines().enumerate() {
+    for (line_index, line) in lines.enumerate() {
         let line_number = line_index + 1;
         let line = match line {
             Ok(line) => line,
@@ -180,23 +186,17 @@ pub fn parse_commandcode_file(path: &Path) -> SessionParseResult<ScannedInput> {
                         .record(RecordRejectionReason::MissingTimestamp);
                     continue;
                 }
-                let dedup_key = crate::records::dedup_hash_str(&format!(
-                    "commandcode:{resolved_session}:{assistant_index}"
-                ));
                 session_id = Some(resolved_session.clone());
-                let mut message = UsageRecord::new_with_dedup(
+                let mut message = UsageRecord::new(
                     model_id.clone(),
                     &provider_id,
                     resolved_session,
                     timestamp,
                     tokens,
                     0.0,
-                    Some(dedup_key),
                 );
                 message.is_turn_start = is_turn_start;
                 scanned.messages.push(message);
-
-                assistant_index += 1;
             }
             Some("user") => {
                 pending_turn_start = true;
@@ -458,6 +458,61 @@ mod tests {
     fn write_session_metadata(session_path: &Path, model: &str) {
         let metadata_path = commandcode_metadata_dependency_path(session_path).unwrap();
         std::fs::write(metadata_path, format!(r#"{{"model":"{model}"}}"#)).unwrap();
+    }
+
+    #[test]
+    fn native_branch_uses_actual_buckets_and_deduplicates_forks_across_shards() {
+        use crate::acquisition::test_support::parse_all_messages_with_health;
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".commandcode/projects/demo");
+        std::fs::create_dir_all(&project).unwrap();
+        let rows = r#"{"type":"model_change","id":"m","parentId":null,"model":"gpt-5"}
+{"type":"message","id":"u","parentId":"m","message":{"role":"user","content":"hello"}}
+{"type":"message","id":"old","parentId":"u","timestamp":"2026-09-01T00:00:00Z","message":{"role":"assistant"},"usage":{"inputTokens":999}}
+{"type":"message","id":"a","parentId":"u","timestamp":"2026-09-01T01:00:00Z","message":{"role":"assistant"},"usage":{"inputTokens":100,"cacheReadTokens":30,"cacheWriteTokens":10,"outputTokens":5,"costUsd":99}}
+{"type":"message","id":"t","parentId":"a","message":{"role":"user","content":[{"type":"tool_result"}]}}
+{"type":"message","id":"b","parentId":"t","model":"claude-sonnet-4","timestamp":"2026-09-01T01:01:00Z","message":{"role":"assistant"},"usage":{"inputTokens":10}}
+{"type":"message","id":"z","parentId":"b","message":{"role":"assistant","content":"not estimated"},"usage":{"inputTokens":0,"outputTokens":0}}"#;
+        for session in ["original", "fork"] {
+            let header =
+                serde_json::json!({"type":"session","version":3,"id":session,"cwd":"/work/proj"});
+            std::fs::write(
+                project.join(format!("{session}.jsonl")),
+                format!("{header}\n{rows}"),
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let (messages, health) = parse_all_messages_with_health(
+                home.path().to_str().unwrap(),
+                &["commandcode".into()],
+                None,
+            )
+            .unwrap();
+            assert!(health.is_empty(), "{health:?}");
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].tokens.input, 60);
+            assert_eq!(messages[0].tokens.total(), 105);
+            assert_eq!(messages[0].model_id.as_ref(), "gpt-5");
+            assert_eq!(messages[0].workspace_key.as_deref(), Some("/work/proj"));
+            assert_eq!(messages[0].cost, 0.0);
+            assert!(messages[0].is_turn_start);
+            assert!(!messages[1].is_turn_start);
+            assert_eq!(messages[1].model_id.as_ref(), "claude-sonnet-4");
+        }
+    }
+
+    #[test]
+    fn v3_reports_invalid_usage_and_a_broken_branch_without_erasing_valid_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("x.jsonl");
+        std::fs::write(&path,r#"{"type":"session","version":3,"id":"a"}
+{"type":"message","id":"u1","model":"model","timestamp":"2026-09-01T00:00:00Z","message":{"role":"assistant"},"usage":{"inputTokens":12,"cacheReadTokens":13}}
+{"type":"message","id":"u2","parentId":"missing","model":"model","timestamp":"2026-09-01T00:00:01Z","message":{"role":"assistant"},"usage":{"inputTokens":10}}"#).unwrap();
+        let scan = super::parse_commandcode_file(&path).unwrap();
+        assert_eq!(scan.messages.len(), 1);
+        assert_eq!(scan.rejections.total(), 1);
+        assert!(scan.interrupted.is_some());
     }
 
     #[test]
