@@ -126,6 +126,14 @@ from invoices and [ChatGPT credit consumption](https://learn.chatgpt.com/docs/ag
 
 For xAI rows with explicit 200k rates, ordinary input plus cache reads selects the whole-request rate at 200,000 prompt tokens. OpenAI 272k rates use ordinary input plus both cache buckets and apply strictly above 272,000 tokens. All rates come from the selected row; missing required rates exclude cost with a diagnostic.
 
+For the native Google LiteLLM rows for `gemini-3.1-pro-preview` and
+`gemini-3.1-pro-preview-customtools`, ordinary input plus cache reads **above**
+200,000 tokens selects the higher card for the entire request, including
+output, reasoning and cache reads. A headless Gemini model summary establishes
+a single request only with `api.totalRequests` equal to one. Ambiguous
+above-threshold totals retain tokens and report `requestTierUnavailable`.
+Custom, reseller, Vertex and mixed-tier cards keep their own pricing rules.
+
 Grok completion records retain `modelCalls`. Only an explicit count of one establishes a single request; multiple calls, missing counts, and cumulative-only usage are aggregates. When such an aggregate reaches a request-tier boundary, its constituents cannot be priced from their sum or arithmetic mean. Tokens remain reportable, cost is excluded, and `requestTierUnavailable` identifies the uncertainty. Below the boundary, the aggregate cannot contain a request that crosses it and uses the ordinary rates. See [request usage and pricing](adr/0028-request-usage-and-pricing.md).
 
 ### Haiku 5.5 prompt-length pricing
@@ -332,6 +340,13 @@ lifecycle, reusing already loaded fresh catalogs while their file identities,
 sizes, and modification times match. If refreshed catalog identity changes, the TUI installs a newly
 priced generation when the background build completes; the existing generation
 remains visible during a warm refresh.
+
+All three catalog downloads share the same three attempts per source for
+connection failures, retryable HTTP statuses and interrupted response bodies.
+A complete but malformed JSON document fails immediately. Each retry remains
+visible in diagnostics. When a projected model lacks complete pricing, the
+table and TUI warnings can name one affected model. JSON retains the per-row
+`costProvenance` fields.
 
 If refresh fails, readable older catalogs remain usable and pricing status
 becomes `cachedFallback`. A partial catalog set or custom-only pricing remains

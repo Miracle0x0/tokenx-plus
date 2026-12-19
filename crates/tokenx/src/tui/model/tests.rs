@@ -2946,6 +2946,28 @@ fn test_on_tick_keeps_fresh_status() {
 }
 
 #[test]
+fn incomplete_prices_name_one_safe_model_and_distinguish_free_usage() {
+    let mut app = make_app_with_models(2);
+    assert_eq!(app.pricing_warning(), None);
+    {
+        let mut usage = app.usage_mut_for_test();
+        usage.cost_provenance.complete = false;
+        usage.models[0].model_id = "/private/path".into();
+        usage.models[0].cost_provenance.complete = false;
+        usage.models[1].cost_provenance.complete = false;
+    }
+    assert_eq!(
+        app.pricing_warning().as_deref(),
+        Some("Incomplete pricing for model1")
+    );
+    app.usage_mut_for_test().models[1].model_id = "bad\x1b[2J".into();
+    assert_eq!(
+        app.pricing_warning().as_deref(),
+        Some("Some costs are incomplete")
+    );
+}
+
+#[test]
 fn installing_generation_restores_typed_pricing_status() {
     use tokenx_engine::pricing::PricingDiagnostic;
 

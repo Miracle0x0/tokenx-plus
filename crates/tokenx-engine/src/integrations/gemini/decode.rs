@@ -701,7 +701,7 @@ fn build_messages_from_usages(
             } else {
                 (usage.input.max(0), usage.cached.max(0))
             };
-            UsageRecord::new(
+            let mut message = UsageRecord::new(
                 usage.model,
                 "google",
                 session_id,
@@ -715,7 +715,9 @@ fn build_messages_from_usages(
                     reasoning: usage.reasoning.max(0),
                 },
                 0.0,
-            )
+            );
+            message.is_aggregate = !usage.single_request;
+            message
         })
         .collect()
 }
@@ -772,6 +774,7 @@ fn normalize_gemini_session_input_and_cache(
 }
 
 struct GeminiUsageStats {
+    single_request: bool,
     model: String,
     input: i64,
     output: i64,
@@ -812,7 +815,11 @@ fn extract_gemini_usages(
                         "Gemini model stats with positive tokens has an empty model key",
                     ));
                 }
-                Ok(Some(usage)) => usages.push(usage),
+                Ok(Some(mut usage)) => {
+                    usage.single_request =
+                        data.pointer("/api/totalRequests").and_then(Value::as_u64) == Some(1);
+                    usages.push(usage);
+                }
                 Ok(None) => {}
                 Err(error) => rejections.push(error),
             }
@@ -942,6 +949,7 @@ fn extract_gemini_usage_from_value(
     }
 
     Ok(Some(GeminiUsageStats {
+        single_request: false,
         model,
         input,
         output,
@@ -966,6 +974,21 @@ fn extract_timestamp_from_value(value: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_single_model_request_enables_request_tiers_in_stats() {
+        for count in [None, Some(1), Some(2)] {
+            let value = serde_json::json!({"timestamp":"2026-05-01T00:01:00Z","stats":{"models":{
+                "gemini-3.1-pro-preview":{"api":{"totalRequests":count},"tokens":{"prompt":200001,"cached":50000}}
+            }}});
+            let record = parse_gemini_usage_value(&value, Some("session"))
+                .messages
+                .pop()
+                .unwrap();
+            assert_eq!(record.is_aggregate, count != Some(1));
+            assert_eq!(record.tokens.input, 150001);
+        }
+    }
 
     fn parse_gemini_file(path: &Path) -> Vec<UsageRecord> {
         super::parse_gemini_file(path).unwrap().messages

@@ -16,6 +16,13 @@ Grok `turn_completed.usage` supplies inclusive input/output counters, optional c
 
 The ordinary, priority, and flex paths use the same inclusive-prompt 272k request rule. Explicit xAI 200k rates likewise apply to the whole request at their boundary. No rate multiplier or cross-source supplementation is inferred.
 
+[Google Gemini 3.1 Pro Preview](https://aistudio.google.com/docs/pricing#gemini-3.1-pro-preview)
+and its custom tools variant use a strict `> 200,000` prompt boundary for
+native Google LiteLLM rows with a 200k tier. Input includes cache reads.
+Use the selected card for all buckets. Gemini headless statistics require an
+explicit per-model `api.totalRequests` of one to establish a single request.
+A larger or unknown count above the boundary produces `requestTierUnavailable`.
+
 Grok records carry aggregate scope unless an explicit call count is one. An aggregate above the applicable request boundary lacks the per-call evidence needed to price it. It retains tokens, excludes cost, and emits `requestTierUnavailable`, including after cache reuse. This deliberately differs from Tokscale's base-rate approximation for multi-call rows. The input-shard and generation wire formats advance; decoder source fingerprints invalidate the changed parsing rules.
 
 ## Consequences

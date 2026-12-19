@@ -42,6 +42,9 @@ settings:
     duplicate_subscription_provider: "subscription.providers 中的订阅提供商 `%{provider}` 重复"
 
 shared:
+  pricing:
+    incomplete: "部分费用不完整"
+    incomplete_model: "%{model} 的计价不完整"
   client:
     invalid_id: "无效的客户端 ID `%{raw}`；可选值：%{valid_ids}"
 

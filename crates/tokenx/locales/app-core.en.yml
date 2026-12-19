@@ -42,6 +42,9 @@ settings:
     duplicate_subscription_provider: "duplicate subscription provider `%{provider}` in subscription.providers"
 
 shared:
+  pricing:
+    incomplete: "Some costs are incomplete"
+    incomplete_model: "Incomplete pricing for %{model}"
   client:
     invalid_id: "invalid client id `%{raw}`; use one of: %{valid_ids}"
 

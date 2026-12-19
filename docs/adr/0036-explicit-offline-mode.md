@@ -33,6 +33,13 @@ from a recovered retry or cache-write failure. An invocation with no diagnostics
 reports completion. `--offline pricing refresh` is an invalid invocation and
 fails before network work. `--no-spinner` controls refresh presentation.
 
+The download attempt includes the response body. Interrupted transfers share
+the existing retry budget with connection and status errors. A fully received
+malformed catalog is rejected without retry. LiteLLM and models.dev expose
+`CatalogFetchError` to distinguish transport, status and JSON errors. This
+changes the internal Rust fetch signatures so callers can report invalid data
+without manufacturing an empty successful catalog.
+
 Network policy does not enter the generation identity: the captured pricing
 contents and input configuration already determine that identity. A mode change
 alone cannot change token or cost facts or require another local scan.

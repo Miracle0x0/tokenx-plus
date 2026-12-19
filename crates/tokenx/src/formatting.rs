@@ -4,6 +4,43 @@ use tokenx_engine::{normalize_provider_for_grouping, ClientId};
 
 use crate::terminal_text::truncate_with_suffix;
 
+/// Show one canonical ID without echoing paths, URLs or terminal controls.
+pub(crate) fn incomplete_price_example(
+    models: &[tokenx_engine::projection::UsageModelEntry],
+) -> Option<String> {
+    models
+        .iter()
+        .filter(|row| !row.cost_provenance.complete)
+        .map(|row| row.model_id.as_ref())
+        .find(|id| {
+            !id.is_empty()
+                && !id.starts_with('.')
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._:".contains(&b))
+        })
+        .map(truncate_model_display_name)
+}
+
+pub(crate) fn price_coverage_warning(
+    summary: Option<Cow<'static, str>>,
+    complete: bool,
+    example: Option<&str>,
+) -> Option<Cow<'static, str>> {
+    if complete {
+        return summary;
+    }
+    match (summary, example) {
+        (Some(text), Some(model)) => Some(format!("{text} · {model}").into()),
+        (Some(text), None) => Some(text),
+        (None, Some(model)) => Some(rust_i18n::t!(
+            "shared.pricing.incomplete_model",
+            model = model
+        )),
+        (None, None) => Some(rust_i18n::t!("shared.pricing.incomplete")),
+    }
+}
+
 pub(crate) fn format_tokens_compact(tokens: u64) -> String {
     if tokens >= 1_000_000_000 {
         format!("{:.1}B", tokens as f64 / 1_000_000_000.0)

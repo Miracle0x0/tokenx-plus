@@ -166,7 +166,7 @@ pub(crate) fn run_models(plan: ResolvedModelsPlan, no_spinner: bool) -> Result<(
         };
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        emit_pricing_warning(pricing_status, &pricing_diagnostics);
+        emit_pricing_warning(pricing_status, &pricing_diagnostics, &data);
         render_models_table(&data, &group_by, date_range.as_deref())?;
     }
 
@@ -314,22 +314,30 @@ fn render_models_table(
 fn emit_pricing_warning(
     status: tokenx_engine::pricing::PricingStatus,
     diagnostics: &[tokenx_engine::pricing::PricingDiagnostic],
+    data: &ModelProjection,
 ) {
     use colored::Colorize;
 
     let summary = match status {
-        tokenx_engine::pricing::PricingStatus::Available => return,
-        tokenx_engine::pricing::PricingStatus::AvailableWithWarnings => {
-            rust_i18n::t!("commands.models.pricing_available_with_warnings")
-        }
+        tokenx_engine::pricing::PricingStatus::Available => None,
+        tokenx_engine::pricing::PricingStatus::AvailableWithWarnings => Some(rust_i18n::t!(
+            "commands.models.pricing_available_with_warnings"
+        )),
         tokenx_engine::pricing::PricingStatus::CachedFallback => {
-            rust_i18n::t!("commands.models.pricing_cached_fallback")
+            Some(rust_i18n::t!("commands.models.pricing_cached_fallback"))
         }
         tokenx_engine::pricing::PricingStatus::Unavailable => {
-            rust_i18n::t!("commands.models.pricing_unavailable")
+            Some(rust_i18n::t!("commands.models.pricing_unavailable"))
         }
     };
-    eprintln!("{}", format!("  {summary}").yellow());
+    let example = crate::formatting::incomplete_price_example(&data.models);
+    if let Some(text) = crate::formatting::price_coverage_warning(
+        summary,
+        data.cost_provenance.complete,
+        example.as_deref(),
+    ) {
+        eprintln!("{}", format!("  {text}").yellow());
+    }
     for diagnostic in diagnostics {
         eprintln!(
             "{}",

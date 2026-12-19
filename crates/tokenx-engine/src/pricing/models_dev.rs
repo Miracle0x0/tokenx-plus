@@ -1,5 +1,5 @@
 use super::litellm::ModelPricing;
-use super::{cache, emit_warning, http, PricingDiagnosticSink, PricingDiagnostics};
+use super::{cache, http, CatalogFetchError};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -41,26 +41,6 @@ struct ModelCostTier {
 
 pub type PricingDataset = HashMap<String, ModelPricing>;
 
-enum FetchError {
-    Request(reqwest::Error),
-    InvalidCatalog(serde_json::Error),
-}
-
-impl std::fmt::Display for FetchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Request(error) => error.fmt(formatter),
-            Self::InvalidCatalog(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl From<reqwest::Error> for FetchError {
-    fn from(error: reqwest::Error) -> Self {
-        Self::Request(error)
-    }
-}
-
 pub fn load_cached(cache_dir: &Path) -> Option<PricingDataset> {
     cache::load_cache(cache_dir, CACHE_FILENAME)
 }
@@ -74,108 +54,15 @@ pub(crate) fn parse_dataset(content: &str) -> Result<PricingDataset, serde_json:
     Ok(map_providers(providers))
 }
 
-pub async fn fetch(cache_dir: &Path) -> Result<PricingDataset, reqwest::Error> {
-    let mut diagnostics = None;
-    fetch_compatible(cache_dir, true, &mut diagnostics).await
-}
+pub(super) const CATALOG: http::Catalog = http::Catalog {
+    name: "models.dev",
+    url: MODELS_DEV_URL,
+    filename: CACHE_FILENAME,
+    decode: |body| parse_dataset(&String::from_utf8_lossy(body)),
+};
 
-pub(crate) async fn refresh_with_diagnostics(
-    cache_dir: &Path,
-    diagnostics: &mut PricingDiagnostics,
-) -> Result<PricingDataset, String> {
-    let mut diagnostics = Some(diagnostics);
-    fetch_inner(
-        reqwest::Client::builder(),
-        cache_dir,
-        MODELS_DEV_URL,
-        false,
-        &mut diagnostics,
-    )
-    .await
-    .map_err(|error| error.to_string())
-}
-
-async fn fetch_compatible(
-    cache_dir: &Path,
-    use_cache: bool,
-    diagnostics: &mut PricingDiagnosticSink<'_>,
-) -> Result<PricingDataset, reqwest::Error> {
-    match fetch_inner(
-        reqwest::Client::builder(),
-        cache_dir,
-        MODELS_DEV_URL,
-        use_cache,
-        diagnostics,
-    )
-    .await
-    {
-        Ok(data) => Ok(data),
-        Err(FetchError::Request(error)) => Err(error),
-        Err(FetchError::InvalidCatalog(_)) => Ok(HashMap::new()),
-    }
-}
-
-async fn fetch_inner(
-    client_builder: reqwest::ClientBuilder,
-    cache_dir: &Path,
-    url: &str,
-    use_cache: bool,
-    diagnostics: &mut PricingDiagnosticSink<'_>,
-) -> Result<PricingDataset, FetchError> {
-    if use_cache {
-        if let Some(cached) = load_cached(cache_dir) {
-            return Ok(cached);
-        }
-    }
-
-    let client = http::build_client(client_builder)?;
-    for attempt in 0..http::MAX_ATTEMPTS {
-        let Some(response) =
-            http::request_attempt(&client, url, "models.dev", attempt, diagnostics).await?
-        else {
-            continue;
-        };
-        let content = match response.text().await {
-            Ok(content) => content,
-            Err(error) => {
-                emit_warning(
-                    diagnostics,
-                    format!(
-                        "[tokenx] models.dev response body error (attempt {}/{}): {error}",
-                        attempt + 1,
-                        http::MAX_ATTEMPTS,
-                    ),
-                );
-                if attempt == http::MAX_ATTEMPTS - 1 {
-                    return Err(error.into());
-                }
-                http::retry_delay(attempt).await;
-                continue;
-            }
-        };
-        let data = match parse_dataset(&content) {
-            Ok(data) => data,
-            Err(error) => {
-                emit_warning(
-                    diagnostics,
-                    format!("[tokenx] models.dev JSON parse failed: {error}"),
-                );
-                return Err(FetchError::InvalidCatalog(error));
-            }
-        };
-        if let Err(error) = cache::save_cache(cache_dir, CACHE_FILENAME, &data) {
-            let cache_path = cache::get_cache_path(cache_dir, CACHE_FILENAME);
-            emit_warning(
-                diagnostics,
-                format!(
-                    "[tokenx] Warning: Failed to cache models.dev pricing at {}: {error}",
-                    cache_path.display(),
-                ),
-            );
-        }
-        return Ok(data);
-    }
-    unreachable!("the final HTTP attempt returns a dataset or an error")
+pub async fn fetch(cache_dir: &Path) -> Result<PricingDataset, CatalogFetchError> {
+    CATALOG.fetch(cache_dir).await
 }
 
 fn map_providers(providers: HashMap<String, Provider>) -> PricingDataset {
@@ -266,17 +153,17 @@ mod tests {
         });
         let cache_dir = tempfile::TempDir::new().unwrap();
         let mut diagnostics = Vec::new();
-        let result = fetch_inner(
-            reqwest::Client::builder().no_proxy(),
-            cache_dir.path(),
-            &url,
-            false,
-            &mut Some(&mut diagnostics),
-        )
-        .await;
+        let result = CATALOG
+            .download(
+                reqwest::Client::builder().no_proxy(),
+                cache_dir.path(),
+                &url,
+                &mut Some(&mut diagnostics),
+            )
+            .await;
         server.join().unwrap();
 
-        assert!(matches!(result, Err(FetchError::Request(_))));
+        assert!(matches!(result, Err(CatalogFetchError::Request(_))));
         assert_eq!(diagnostics.len(), 3);
         assert!(diagnostics[0]
             .message()
@@ -343,14 +230,14 @@ mod tests {
         let mut diagnostics = None;
         let cache_dir = tempfile::TempDir::new().unwrap();
 
-        let result = fetch_inner(
-            reqwest::Client::builder().no_proxy(),
-            cache_dir.path(),
-            &url,
-            false,
-            &mut diagnostics,
-        )
-        .await;
+        let result = CATALOG
+            .download(
+                reqwest::Client::builder().no_proxy(),
+                cache_dir.path(),
+                &url,
+                &mut diagnostics,
+            )
+            .await;
 
         assert!(result.is_err());
     }
@@ -362,14 +249,14 @@ mod tests {
         let mut sink = Some(&mut diagnostics);
         let cache_dir = tempfile::TempDir::new().unwrap();
 
-        let result = fetch_inner(
-            reqwest::Client::builder().no_proxy(),
-            cache_dir.path(),
-            &url,
-            false,
-            &mut sink,
-        )
-        .await;
+        let result = CATALOG
+            .download(
+                reqwest::Client::builder().no_proxy(),
+                cache_dir.path(),
+                &url,
+                &mut sink,
+            )
+            .await;
 
         assert!(result.is_err());
         assert!(
@@ -402,14 +289,14 @@ mod tests {
         let mut diagnostics = Vec::new();
         let mut sink = Some(&mut diagnostics);
 
-        let result = fetch_inner(
-            reqwest::Client::builder().no_proxy(),
-            cache_dir.path(),
-            &url,
-            false,
-            &mut sink,
-        )
-        .await;
+        let result = CATALOG
+            .download(
+                reqwest::Client::builder().no_proxy(),
+                cache_dir.path(),
+                &url,
+                &mut sink,
+            )
+            .await;
 
         assert!(result.is_err());
         assert!(diagnostics
@@ -419,39 +306,21 @@ mod tests {
 
     #[tokio::test]
     async fn truncated_response_body_is_retried_and_successful_retry_is_cached() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let body = br#"{"provider":{"models":{"model":{"cost":{"input":1.0,"output":2.0}}}}}"#;
-        thread::spawn(move || {
-            for attempt in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buffer = [0; 1024];
-                let _ = stream.read(&mut buffer);
-                let declared_len = if attempt == 0 {
-                    body.len() + 16
-                } else {
-                    body.len()
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
-                );
-                stream.write_all(response.as_bytes()).unwrap();
-                stream.write_all(body).unwrap();
-            }
-        });
+        let url = http::truncated_then_complete(body);
         let cache_dir = tempfile::TempDir::new().unwrap();
         let mut diagnostics = Vec::new();
         let mut sink = Some(&mut diagnostics);
 
-        let data = fetch_inner(
-            reqwest::Client::builder().no_proxy(),
-            cache_dir.path(),
-            &url,
-            false,
-            &mut sink,
-        )
-        .await
-        .unwrap_or_else(|error| panic!("models.dev retry failed: {error}"));
+        let data = CATALOG
+            .download(
+                reqwest::Client::builder().no_proxy(),
+                cache_dir.path(),
+                &url,
+                &mut sink,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("models.dev retry failed: {error}"));
 
         assert!(data.contains_key("provider/model"));
         assert!(load_cached(cache_dir.path())

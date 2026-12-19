@@ -175,25 +175,97 @@ pub(super) fn effective_service_tier<'a>(
     Ok(Cow::Owned(selected))
 }
 
-pub(super) fn effective_xai_request_rates<'a>(
+pub(super) enum RequestTier {
+    Xai,
+    Gemini,
+}
+
+impl RequestTier {
+    pub(super) fn for_row(
+        result: &super::lookup::LookupResult,
+        provider: Option<&str>,
+        billing: Option<&str>,
+    ) -> Option<Self> {
+        let p = &result.pricing;
+        if p.input_cost_per_token_above_200k_tokens.is_none()
+            && p.output_cost_per_token_above_200k_tokens.is_none()
+            && p.cache_read_input_token_cost_above_200k_tokens.is_none()
+        {
+            return None;
+        }
+        if provider == Some("xai") {
+            return Some(Self::Xai);
+        }
+        if result.pricing_source != "LiteLLM" {
+            return None;
+        }
+        let google = |id: &str| matches!(id, "google" | "gemini" | "google-gemini-cli");
+        if [
+            provider,
+            billing,
+            result.pricing.litellm_provider.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| !google(id))
+        {
+            return None;
+        }
+        let key = &result.matched_key;
+        let model = match key.split_once('/') {
+            Some((owner, model)) if google(owner) => model,
+            None => key.as_str(),
+            _ => return None,
+        };
+        if !matches!(
+            model,
+            "gemini-3.1-pro-preview" | "gemini-3.1-pro-preview-customtools"
+        ) {
+            return None;
+        }
+        // Mixed tariff cards are not evidence of this Google rate schedule.
+        if [
+            p.input_cost_per_token_above_100k_tokens,
+            p.output_cost_per_token_above_100k_tokens,
+            p.input_cost_per_token_above_128k_tokens,
+            p.output_cost_per_token_above_128k_tokens,
+            p.input_cost_per_token_above_256k_tokens,
+            p.output_cost_per_token_above_256k_tokens,
+            p.input_cost_per_token_above_272k_tokens,
+            p.output_cost_per_token_above_272k_tokens,
+            p.cache_read_input_token_cost_above_100k_tokens,
+            p.cache_read_input_token_cost_above_272k_tokens,
+            p.cache_creation_input_token_cost,
+            p.cache_creation_input_token_cost_above_1hr,
+            p.cache_creation_input_token_cost_above_200k_tokens,
+            p.cache_creation_input_token_cost_above_272k_tokens,
+            p.cache_creation_input_token_cost_above_1hr_above_200k_tokens,
+            p.cache_creation_input_token_cost_above_100k_tokens,
+            p.cache_creation_input_token_cost_above_1hr_above_100k_tokens,
+        ]
+        .iter()
+        .any(Option::is_some)
+        {
+            return None;
+        }
+        Some(Self::Gemini)
+    }
+}
+
+pub(super) fn effective_200k_request_rates<'a>(
     pricing: &'a ModelPricing,
-    provider: Option<&str>,
+    tier: Option<RequestTier>,
     usage: &TokenBreakdown,
     is_aggregate: bool,
 ) -> Result<Cow<'a, ModelPricing>, PricingComputationError> {
-    let has_tier = pricing.input_cost_per_token_above_200k_tokens.is_some()
-        || pricing.output_cost_per_token_above_200k_tokens.is_some()
-        || pricing
-            .cache_read_input_token_cost_above_200k_tokens
-            .is_some();
-    if provider != Some("xai") || !has_tier {
+    if tier.is_none() {
         return Ok(Cow::Borrowed(pricing));
     }
     let prompt = usage
         .input
         .checked_add(usage.cache_read)
         .ok_or(PricingComputationError::TokenCountOverflow)?;
-    let high = prompt >= 200_000;
+    let high = prompt > 200_000 || (prompt == 200_000 && matches!(tier, Some(RequestTier::Xai)));
     if high && is_aggregate {
         return Err(PricingComputationError::AmbiguousRequestTier { threshold: 200_000 });
     }
@@ -305,6 +377,54 @@ mod tests {
     }
 
     #[test]
+    fn gemini_rerates_whole_native_requests_only_above_200k() {
+        use crate::pricing::{PricingService, UsagePricingContext};
+        let row = ModelPricing {
+            input_cost_per_token: Some(2.0),
+            output_cost_per_token: Some(12.0),
+            cache_read_input_token_cost: Some(0.2),
+            input_cost_per_token_above_200k_tokens: Some(4.0),
+            output_cost_per_token_above_200k_tokens: Some(18.0),
+            cache_read_input_token_cost_above_200k_tokens: Some(0.4),
+            ..Default::default()
+        };
+        for model in [
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-pro-preview-customtools",
+        ] {
+            let service = PricingService::new(
+                [(format!("gemini/{model}"), row.clone())].into(),
+                Default::default(),
+            );
+            let estimate = |input, aggregate, billing| {
+                service.calculate_canonical_cost_with_provider_and_time(
+                    model,
+                    Some("google"),
+                    &TokenBreakdown {
+                        input,
+                        cache_read: 50000,
+                        output: 900,
+                        reasoning: 100,
+                        ..Default::default()
+                    },
+                    UsagePricingContext {
+                        is_aggregate: aggregate,
+                        billing_provider: billing,
+                        ..Default::default()
+                    },
+                )
+            };
+            assert_eq!(estimate(150000, false, None), Ok(322000.0));
+            assert_eq!(estimate(150001, false, None), Ok(638004.0));
+            assert_eq!(
+                estimate(150001, true, None),
+                Err(PricingComputationError::AmbiguousRequestTier { threshold: 200000 })
+            );
+            assert_eq!(estimate(150001, false, Some("vertex_ai")), Ok(322002.0));
+        }
+    }
+
+    #[test]
     fn xai_threshold_uses_inclusive_prompt_and_requires_request_evidence() {
         let row = ModelPricing {
             input_cost_per_token: Some(1.0),
@@ -321,10 +441,11 @@ mod tests {
             output: 10,
             ..Default::default()
         };
-        let effective = effective_xai_request_rates(&row, Some("xai"), &usage, false).unwrap();
+        let effective =
+            effective_200k_request_rates(&row, Some(RequestTier::Xai), &usage, false).unwrap();
         assert_eq!(compute_cost(&effective, &usage).unwrap(), 62740.0);
         assert!(matches!(
-            effective_xai_request_rates(&row, Some("xai"), &usage, true),
+            effective_200k_request_rates(&row, Some(RequestTier::Xai), &usage, true),
             Err(PricingComputationError::AmbiguousRequestTier { threshold: 200000 })
         ));
     }

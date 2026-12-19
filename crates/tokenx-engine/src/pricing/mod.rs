@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod custom;
 mod http;
+pub use http::CatalogFetchError;
 pub mod litellm;
 pub mod lookup;
 pub mod models_dev;
@@ -561,9 +562,9 @@ impl PricingService {
                 }
             }
         }
-        let pricing = service_tier::effective_xai_request_rates(
+        let pricing = service_tier::effective_200k_request_rates(
             &pricing,
-            provider_id,
+            service_tier::RequestTier::for_row(&result, provider_id, context.billing_provider),
             usage,
             context.is_aggregate,
         )?;
@@ -986,7 +987,7 @@ impl ResolvedPublicPricingCatalogs {
 
     fn fingerprint(&self) -> String {
         let mut digest = Sha256::new();
-        digest.update(b"tokenx-pricing-catalog-data-v3\0");
+        digest.update(b"tokenx-pricing-catalog-data-v4\0");
         update_catalog_digest(&mut digest, CACHED_CATALOG_FILES[0], self.litellm.as_ref());
         update_catalog_digest(
             &mut digest,
@@ -1007,7 +1008,8 @@ async fn resolve_litellm_catalog(seed: CatalogSeed, cache_dir: &Path) -> Catalog
         CatalogSeed::Fresh(data) => CatalogResolution::available(data),
         seed => {
             let mut diagnostics = PricingDiagnostics::new();
-            let refreshed = litellm::refresh_with_diagnostics(cache_dir, &mut diagnostics)
+            let refreshed = litellm::CATALOG
+                .refresh(cache_dir, &mut diagnostics)
                 .await
                 .map(PricingService::filter_litellm_data);
             CatalogResolution::after_refresh("LiteLLM", seed, refreshed, diagnostics)
@@ -1031,7 +1033,9 @@ async fn resolve_models_dev_catalog(seed: CatalogSeed, cache_dir: &Path) -> Cata
         CatalogSeed::Fresh(data) => CatalogResolution::available(data),
         seed => {
             let mut diagnostics = PricingDiagnostics::new();
-            let refreshed = models_dev::refresh_with_diagnostics(cache_dir, &mut diagnostics).await;
+            let refreshed = models_dev::CATALOG
+                .refresh(cache_dir, &mut diagnostics)
+                .await;
             CatalogResolution::after_refresh("models.dev", seed, refreshed, diagnostics)
         }
     }

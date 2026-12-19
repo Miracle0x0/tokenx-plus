@@ -1,5 +1,5 @@
 use super::litellm::{ModelPricing, TimePeriodPrice};
-use super::{cache, emit_warning, PricingDiagnosticSink, PricingDiagnostics};
+use super::{cache, emit_warning, http, PricingDiagnosticSink, PricingDiagnostics};
 use crate::model_aliases;
 use serde::Deserialize;
 use serde_json::Value;
@@ -10,8 +10,6 @@ use tokio::sync::Semaphore;
 
 const CACHE_FILENAME: &str = "pricing-openrouter.json";
 const MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
-const MAX_RETRIES: u32 = 3;
-const INITIAL_BACKOFF_MS: u64 = 200;
 const MAX_CONCURRENT_REQUESTS: usize = 10;
 
 /// Structs for `/api/v1/models` endpoint (list all models).
@@ -412,78 +410,13 @@ async fn fetch_all_models_with_sink(
         }
     }
 
-    let client = Arc::new(
-        client_builder
-            .timeout(std::time::Duration::from_secs(30))
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .build()
-            .expect("valid OpenRouter HTTP client configuration"),
-    );
-
-    let mut last_error: Option<String> = None;
-
-    let model_items = 'retry: {
-        for attempt in 0..MAX_RETRIES {
-            let response = match client
-                .get(models_url)
-                .header("Content-Type", "application/json")
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    last_error = Some(format!("network error: {}", e));
-                    if attempt < MAX_RETRIES - 1 {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            INITIAL_BACKOFF_MS * (1 << attempt),
-                        ))
-                        .await;
-                    }
-                    continue;
-                }
-            };
-
-            let status = response.status();
-            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                last_error = Some(format!("HTTP {}", status));
-                let _ = response.bytes().await;
-                if attempt < MAX_RETRIES - 1 {
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        INITIAL_BACKOFF_MS * (1 << attempt),
-                    ))
-                    .await;
-                }
-                continue;
-            }
-
-            if !status.is_success() {
-                let error = format!("models API returned {status}");
-                emit_warning(diagnostics, format!("[tokenx] OpenRouter {error}"));
-                break 'retry Err(error);
-            }
-
-            let data: ModelsListResponse = match response.json().await {
-                Ok(d) => d,
-                Err(e) => {
-                    let error = format!("models JSON parse failed: {e}");
-                    emit_warning(diagnostics, format!("[tokenx] OpenRouter {error}"));
-                    break 'retry Err(error);
-                }
-            };
-
-            break 'retry Ok(data.data);
-        }
-
-        let error = last_error.expect("OpenRouter retries end only after a request error");
-        emit_warning(
-            diagnostics,
-            format!(
-                "[tokenx] OpenRouter fetch failed after {} retries: {}",
-                MAX_RETRIES, error
-            ),
-        );
-        Err(error)
-    }?;
+    let client = Arc::new(http::build_client(client_builder).map_err(|error| error.to_string())?);
+    let model_items = http::fetch_catalog(&client, models_url, "OpenRouter", diagnostics, |body| {
+        serde_json::from_slice::<ModelsListResponse>(body)
+    })
+    .await
+    .map_err(|error| format!("OpenRouter fetch failed: {error}"))?
+    .data;
 
     if model_items.is_empty() {
         return Ok(HashMap::new());
@@ -564,7 +497,7 @@ mod tests {
     use super::{
         fetch_all_models_with_sink, get_author_provider_name, load_cached,
         parse_openrouter_pricing, select_models_for_author_pricing, ModelsListResponse,
-        OpenRouterPricing, CACHE_FILENAME, MAX_RETRIES,
+        OpenRouterPricing, CACHE_FILENAME,
     };
     use std::collections::HashMap;
     use std::io::{Read, Write};
@@ -612,11 +545,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incomplete_openrouter_transfer_retries_before_decoding() {
+        let url = super::http::truncated_then_complete(
+            br#"{"data":[{"id":"example/model","pricing":{"prompt":"1","completion":"2"}}]}"#,
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let mut diagnostics = Vec::new();
+        let result = fetch_all_models_with_sink(
+            reqwest::Client::builder().no_proxy(),
+            cache.path(),
+            &url,
+            false,
+            &mut Some(&mut diagnostics),
+        )
+        .await
+        .unwrap();
+        assert!(result.contains_key("example/model"));
+        assert!(diagnostics[0].message().contains("response body error"));
+    }
+
+    #[tokio::test]
     async fn refresh_propagates_models_list_failure() {
         let url = serve_response(
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 .into(),
-            MAX_RETRIES,
+            super::http::MAX_ATTEMPTS,
         );
         let cache_dir = tempfile::TempDir::new().unwrap();
         let mut diagnostics = Vec::new();
@@ -634,7 +587,7 @@ mod tests {
         assert!(result.is_err());
         assert!(diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message().contains("OpenRouter fetch failed")));
+            .any(|diagnostic| diagnostic.message().contains("OpenRouter HTTP 503")));
     }
 
     #[test]

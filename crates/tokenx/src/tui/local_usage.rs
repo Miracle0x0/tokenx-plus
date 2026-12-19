@@ -366,6 +366,7 @@ fn build_detail_rows(
 /// and Sessions snapshot are replaced together. Renderers only borrow these values
 /// through [`LocalUsageState`] accessors.
 pub(crate) struct InstalledGeneration {
+    pub(super) price_example: Option<String>,
     query: UsageQuery,
     view: UsageProjection,
     periods: PeriodUsageCache,
@@ -431,6 +432,7 @@ impl InstalledGeneration {
         let sessions = SessionSnapshot::new(generation.sessions(), generation.input_footprint());
         let overview = derive_overview(&view, &sessions, &query);
         Ok(Self {
+            price_example: crate::formatting::incomplete_price_example(&view.models),
             query,
             view,
             periods,
@@ -462,6 +464,7 @@ impl InstalledGeneration {
 
     fn install_projection(&mut self, projection: PreparedProjection) {
         self.query = projection.query;
+        self.price_example = crate::formatting::incomplete_price_example(&projection.view.models);
         self.view = projection.view;
         self.periods = projection.periods;
         self.details = projection.details;
@@ -703,6 +706,7 @@ impl LocalUsageState {
             .installed_mut()
             .expect("test usage replacement requires an installed generation");
         installed.overview = derive_overview(&view, &installed.sessions, &installed.query);
+        installed.price_example = crate::formatting::incomplete_price_example(&view.models);
         installed.view = view;
         installed.periods = periods;
         installed.details = details;
@@ -766,6 +770,8 @@ impl DerefMut for UsageProjectionMut<'_> {
 #[cfg(test)]
 impl Drop for UsageProjectionMut<'_> {
     fn drop(&mut self) {
+        self.installed.price_example =
+            crate::formatting::incomplete_price_example(&self.installed.view.models);
         self.installed.periods = PeriodUsageCache::new(&self.installed.view)
             .expect("test period projection must succeed");
         self.installed.details = DetailProjectionCache::default();

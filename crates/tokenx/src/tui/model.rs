@@ -1206,8 +1206,9 @@ impl TuiModel {
     }
 
     pub(crate) fn pricing_warning(&self) -> Option<Cow<'static, str>> {
-        let generation = self.installed_generation()?.generation();
-        match generation.pricing_status() {
+        let installed = self.installed_generation()?;
+        let generation = installed.generation();
+        let summary = match generation.pricing_status() {
             PricingStatus::Available => None,
             PricingStatus::AvailableWithWarnings
                 if generation.pricing_diagnostics().iter().all(|diagnostic| {
@@ -1223,7 +1224,12 @@ impl TuiModel {
                 Some(rust_i18n::t!("tui.model.pricing.cached_fallback"))
             }
             PricingStatus::Unavailable => Some(rust_i18n::t!("tui.model.pricing.unavailable")),
-        }
+        };
+        crate::formatting::price_coverage_warning(
+            summary,
+            installed.view().cost_provenance.complete,
+            installed.price_example.as_deref(),
+        )
     }
 
     pub fn on_tick(&mut self) {
