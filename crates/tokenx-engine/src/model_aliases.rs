@@ -668,9 +668,20 @@ mod tests {
     #[test]
     fn gemini_effort_suffixes_group_under_the_specific_model() {
         for (raw, model) in [
-            ("Gemini 4 Neon (Medium)", "gemini-4-neon"),
-            ("google/GEMINI-4-NEON-HIGH", "gemini-4-neon"),
-            ("Gemini 4 Neon", "gemini-4-neon"),
+            ("Gemini 4 Neon (Medium)", "gemini-neon"),
+            ("google/GEMINI-4-NEON-HIGH", "gemini-neon"),
+            ("Gemini 4 Neon", "gemini-neon"),
+            ("Gemini Neon (High)", "gemini-neon"),
+            ("gemini-neon-medium", "gemini-neon"),
+            ("Gemini 4 Hydrogen (Low)", "gemini-hydrogen"),
+            ("gemini-4-argon-high", "gemini-argon"),
+            ("Gemini 4 Carbon", "gemini-carbon"),
+            ("gemini-4-flash-high", "gemini-4-flash"),
+            ("gemini-4-neon-preview", "gemini-4-neon-preview"),
+            ("Neon", "neon"),
+            ("Hydrogen", "hydrogen"),
+            ("Argon", "argon"),
+            ("Carbon", "carbon"),
             ("gemini-3.5-flash-extra-low", "gemini-3.5-flash"),
             ("gemini-2.5-flash-lite-minimal", "gemini-2.5-flash-lite"),
             ("gemini-3-pro-preview (Low)", "gemini-3-pro-preview"),

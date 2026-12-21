@@ -121,7 +121,7 @@ model = "deepseek-v4.1-flash"
 These two DeepSeek rules are also bundled defaults. The complete default alias
 list is maintained in
 [`model-mappings.toml`](../crates/tokenx-engine/model-mappings.toml), including
-GPT-5.6/Sol, Kimi, Grok Composer, GLM, LongCat, and Claude Opus 5 aliases.
+GPT-5.6/Sol, Kimi, Grok Composer, GLM, LongCat, Gemini, and Claude Opus 5 aliases.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -136,12 +136,15 @@ raw observation, its terminal model component without a route or `custom:`
 prefix, the spelling produced by existing syntax cleanup, and the hyphenated form of a
 human-readable label. Syntax cleanup
 includes release dates, free-channel tags, recognized reasoning tiers, Claude
-version spelling, and Claude's `[1m]` context-window suffix. Gemini display labels
-such as `Gemini 4 Neon (High)` and API-style names such as `gemini-4-neon-medium`
-group under `gemini-4-neon`. Syntax cleanup still applies to
-unmatched names when `include_defaults = false`; an explicit self-map can
+version spelling, and Claude's `[1m]` context-window suffix. Syntax cleanup still
+applies to unmatched names when `include_defaults = false`. An explicit self-map can
 preserve a particular spelling, for example `pattern = "gpt-5.6"` and
 `model = "gpt-5.6"`.
+
+The bundled defaults group `Gemini 4 Neon (High)`, `gemini-4-neon-medium`, and
+`Gemini Neon` under `gemini-neon`. The same rules group the old and new names
+for Hydrogen, Argon, and Carbon under `gemini-hydrogen`, `gemini-argon`, and
+`gemini-carbon`, respectively.
 
 A matched target is used verbatim, without recursively applying another rule
 or normalizing it again. The mapped identity is shared by Models, TUI views,

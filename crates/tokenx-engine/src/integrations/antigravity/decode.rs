@@ -1262,18 +1262,26 @@ mod tests {
         )
         .unwrap();
         for (backend, display, canonical) in [
-            ("gemini-flash-worker-agy", None, "gemini-4-hydrogen"),
+            ("gemini-flash-worker-agy", None, "gemini-hydrogen"),
             (
                 "",
                 Some("Gemini 4 Hydrogen (Orchestrator)"),
-                "gemini-4-hydrogen",
+                "gemini-hydrogen",
             ),
+            (
+                "",
+                Some("Gemini Hydrogen (Orchestrator)"),
+                "gemini-hydrogen",
+            ),
+            ("gemini-pro-orchestrator-neon", None, "gemini-neon"),
+            ("", Some("Orchestrator (Neon)"), "gemini-neon"),
+            ("MODEL_PLACEHOLDER_M537", None, "gemini-neon"),
             (
                 "gemini-pro-orchestrator-g1-pro",
                 Some("Orchestrator (Argon)"),
-                "gemini-4-argon",
+                "gemini-argon",
             ),
-            ("MODEL_PLACEHOLDER_M667", None, "gemini-4-carbon"),
+            ("MODEL_PLACEHOLDER_M667", None, "gemini-carbon"),
         ] {
             let record = parse_gen_metadata(
                 &gen_metadata_with_model(
@@ -1292,7 +1300,7 @@ mod tests {
                 defaults.canonicalize_observation(&record.raw_model_id, &record.model_id),
                 canonical
             );
-            if canonical == "gemini-4-argon" {
+            if canonical == "gemini-argon" {
                 assert_eq!(
                     custom.canonicalize_observation(&record.raw_model_id, &record.model_id),
                     "custom-argon"

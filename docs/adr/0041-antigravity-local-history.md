@@ -66,7 +66,8 @@ continue to supply their recorded usage.
 Preserve the observed model label in input shards. The shared model mapping
 boundary removes terminal Gemini effort qualifiers for default grouping and
 pricing, including on observations from other clients. Bundled exact mappings
-resolve verified Gemini 4 worker, orchestrator, display and placeholder aliases to
-Hydrogen, Neon, Argon or Carbon. Explicit user rules still see the original
+group the former Gemini 4 names and their worker, orchestrator, display and
+placeholder aliases under the current IDs `gemini-hydrogen`, `gemini-neon`,
+`gemini-argon` and `gemini-carbon`. Explicit user rules still see the original
 spelling. Generation cache schema 23 retires aggregates that predate child
 session and agent attribution.

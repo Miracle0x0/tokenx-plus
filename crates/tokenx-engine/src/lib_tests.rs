@@ -5327,7 +5327,7 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
     let reply = |index| {
         serde_json::json!({
             "type": "PLANNER_RESPONSE", "source": "MODEL", "step_index": index,
-            "created_at": "2026-07-20T01:00:00Z", "model": "gemini-4-neon-high",
+            "created_at": "2026-07-20T01:00:00Z", "model": "gemini-neon-high",
             "input_tokens": 10, "cache_read_tokens": 3, "output_tokens": 5, "thinking": "detail"
         })
     };
@@ -5390,7 +5390,7 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
         assert_eq!(usage.models.len(), 1);
         let model = &usage.models[0];
         assert_eq!(model.clients, [ClientId::Antigravity]);
-        assert_eq!(model.model_id.as_ref(), "gemini-4-neon");
+        assert_eq!(model.model_id.as_ref(), "gemini-neon");
         assert_eq!(model.display_name, model.model_id);
         assert_eq!(model.session_count, 2);
         assert_eq!(model.tokens.input, 66);
@@ -5434,7 +5434,7 @@ fn antigravity_child_sessions_refresh_agent_attribution_without_adding_usage() {
     let _guard = HomeEnvGuard::set(home.path());
     std::fs::write(
         home.path().join("custom-pricing.json"),
-        r#"{"models":{"gemini-4-hydrogen":{"output_cost_per_token":0.5}}}"#,
+        r#"{"models":{"gemini-hydrogen":{"output_cost_per_token":0.5}}}"#,
     )
     .unwrap();
     let root = home.path().join(".gemini/antigravity-cli");
@@ -5506,7 +5506,7 @@ fn antigravity_child_sessions_refresh_agent_attribution_without_adding_usage() {
         let hydrogen = report
             .models
             .iter()
-            .find(|m| m.model_id.as_ref() == "gemini-4-hydrogen")
+            .find(|m| m.model_id.as_ref() == "gemini-hydrogen")
             .unwrap();
         assert_eq!(hydrogen.tokens.total(), 10);
         assert_eq!(hydrogen.cost, 5.0);
