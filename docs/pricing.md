@@ -61,9 +61,9 @@ canonical `deepseek-v4` family model, an exact OpenRouter row carrying
 time-period prices is checked before the general public-catalog order. Otherwise,
 Tokenx searches public catalogs in the configured order, whose default is
 LiteLLM, OpenRouter, and models.dev. A forced
-`--pricing-source` limits lookup to one catalog. Public lookup receives the
-canonical model component without a provider or route prefix and considers only
-catalog rows with that exact component. Catalog components normalize unsuffixed
+`--pricing-source` limits lookup to one catalog. Public lookup matches the
+model's [price key](#model-identity-before-pricing) against the exact model
+component of each catalog row. Catalog components normalize unsuffixed
 Claude numeric versions (`claude-opus-5-5` and `claude-opus-5.5`); dated,
 fast/batch, private, and route-specific variants remain distinct. Lookup results
 retain the raw catalog key.
@@ -195,25 +195,29 @@ remain unchanged.
 
 Tokenx resolves model identity before aggregation and pricing. The optional
 [`model-mappings.toml`](configuration.md#model-mappings) supplies ordered exact
-or `*` wildcard rules ahead of the bundled aliases. Both local usage and
-standalone `pricing lookup` use the final mapped name. A mapping therefore
-changes the price key as well as the aggregation and display name; it does not
-retain separate prices for the merged input names.
+or `*` wildcard rules ahead of the bundled aliases. A missing file enables the
+bundled defaults, while an invalid file is a configuration error. Parsers and
+cost-free input shards retain raw observations. Both usage and `pricing lookup`
+apply the configured rules once. All names merged into a model share one price
+key, which normally equals the final mapped name.
 
-Parsers and cost-free input shards retain raw model observations. Finalization
-applies the captured mapping rules once, then prices the final model identity.
-Matched targets are never recursively mapped or normalized again by the price
-resolver. A missing mapping file enables the bundled defaults, while an invalid
-file is a configuration error.
+Four Gemini models keep their original price keys for public catalogs and
+custom overrides. For example, both `Gemini 4 Neon (High)` and `Gemini Neon`
+appear as `gemini-neon` and use the `gemini-4-neon` rate. The reported
+`matchedKey` retains the selected row's full key, including any provider prefix.
 
-The pricing resolver is therefore not a route cleanup layer. It receives the
-final canonical usage model id and matches that id against custom overrides
-and public catalog rows.
+| Report model ID | Price key |
+| --- | --- |
+| `gemini-neon` | `gemini-4-neon` |
+| `gemini-hydrogen` | `gemini-4-hydrogen` |
+| `gemini-argon` | `gemini-4-argon` |
+| `gemini-carbon` | `gemini-4-carbon` |
 
 If no pricing match exists, derived cost stays `$0.00`. The unresolved model id
 should remain visible so the missing catalog entry can be fixed explicitly.
 
-See [ADR 0004](adr/0004-period-views-derive-from-daily.md).
+See [ADR 0004](adr/0004-period-views-derive-from-daily.md) and
+[ADR 0043](adr/0043-gemini-price-keys.md).
 
 ## Custom pricing overrides
 
@@ -258,10 +262,9 @@ read, ordinary cache write, and one-hour cache write, in both units.
 
 Overrides are exact-only and case-insensitive:
 
-- Local usage matches the canonical model id after model canonicalization, not
-  necessarily the raw observed label emitted by a client or parser.
-- Key each local usage override by that final canonical id.
-- `tokenx pricing lookup <model>` matches the command argument as a catalog query.
+- Use the model's [price key](#model-identity-before-pricing) for both
+  `models` and `provider_overrides`.
+- `tokenx pricing lookup <model>` uses the same key as local usage.
 
 Billing labels are matched as complete strings after trimming whitespace and
 lowercasing ASCII. `gateway-a` and `gateway_a` remain distinct, as do
@@ -369,10 +372,9 @@ use cached catalogs when `--offline` is set. JSON lookup and listing
 identify a matched scope with `billingProvider`; an omitted custom scope is
 global. Missing lookup rates are null; explicit zero rates remain zero.
 
-Standalone lookup does not infer arbitrary observed-model prefixes, route
-prefixes, private aliases, or reasoning-tier suffixes. It is a pricing catalog
-query over the exact canonical model component, not a parser repair path. When
-the matched row carries time-period pricing, text output lists the UTC schedule
+Standalone lookup applies the same model mappings and syntax cleanup as local
+usage before matching an exact price key. When the matched row carries
+time-period pricing, text output lists the UTC schedule
 and JSON output includes `pricing.timePeriodPrices`.
 One-hour cache-write rates appear in text output and JSON's
 `pricing.cacheCreationInputTokenCostAbove1hr`, with the optional long-context

@@ -5380,8 +5380,17 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
     assert_eq!(usage.models[0].session_count, 2);
 
     write_antigravity_turn_fixture(&root.join("conversations/first.db"));
+    let catalog_key = "google/gemini-4-neon";
+    let rates = pricing::ModelPricing {
+        input_cost_per_token: Some(1.0),
+        output_cost_per_token: Some(2.0),
+        cache_read_input_token_cost: Some(0.5),
+        ..Default::default()
+    };
+    let pricing =
+        pricing::PricingService::new(HashMap::from([(catalog_key.into(), rates)]), HashMap::new());
     for _ in 0..2 {
-        let usage = load_test_usage(options.clone(), GroupBy::default(), None).unwrap();
+        let usage = load_test_usage(options.clone(), GroupBy::default(), Some(&pricing)).unwrap();
         assert_eq!(usage.total_tokens, 111);
         assert_eq!(usage.daily.len(), 2);
         for day in &usage.daily {
@@ -5397,6 +5406,11 @@ fn test_default_usage_projection_counts_antigravity_database_and_log_only_sessio
         assert_eq!(model.tokens.cache_read, 15);
         assert_eq!(model.tokens.output, 27);
         assert_eq!(model.tokens.reasoning, 3);
+        assert_eq!(model.cost, 66.0 + 2.0 * (27.0 + 3.0) + 0.5 * 15.0);
+        assert!(model.cost_provenance.complete);
+        let sources = &model.cost_provenance.sources;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources.first().unwrap().matched_key.as_ref(), catalog_key);
     }
 }
 
@@ -5434,7 +5448,7 @@ fn antigravity_child_sessions_refresh_agent_attribution_without_adding_usage() {
     let _guard = HomeEnvGuard::set(home.path());
     std::fs::write(
         home.path().join("custom-pricing.json"),
-        r#"{"models":{"gemini-hydrogen":{"output_cost_per_token":0.5}}}"#,
+        r#"{"models":{"gemini-4-hydrogen":{"output_cost_per_token":0.5}}}"#,
     )
     .unwrap();
     let root = home.path().join(".gemini/antigravity-cli");

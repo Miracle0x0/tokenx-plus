@@ -221,6 +221,7 @@ impl PricingLookup {
         forced_pricing_source: Option<&str>,
         provider_scope: Option<&str>,
     ) -> Option<LookupResult> {
+        let model_id = pricing_model_id(model_id);
         let mut result = match forced_pricing_source {
             None => self.lookup_auto(model_id, provider_scope),
             Some(source) if source.eq_ignore_ascii_case("litellm") => lookup_catalog(
@@ -303,6 +304,21 @@ impl PricingLookup {
             CatalogSource::ModelsDev => (&self.models_dev, &self.models_dev_keys, "Models.dev"),
         }
     }
+}
+
+/// These Gemini models dropped the version from their names but kept their price keys.
+pub(super) fn pricing_model_id(model_id: &str) -> &str {
+    for (name, key) in [
+        ("gemini-neon", "gemini-4-neon"),
+        ("gemini-hydrogen", "gemini-4-hydrogen"),
+        ("gemini-argon", "gemini-4-argon"),
+        ("gemini-carbon", "gemini-4-carbon"),
+    ] {
+        if model_id.eq_ignore_ascii_case(name) {
+            return key;
+        }
+    }
+    model_id
 }
 
 /// A qualified GPT route names its tariff owner before the first slash.

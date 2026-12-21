@@ -38,6 +38,32 @@ fn exact_lookup_is_case_insensitive() {
 }
 
 #[test]
+fn renamed_gemini_models_use_their_original_catalog_prices() {
+    for family in ["neon", "hydrogen", "argon", "carbon"] {
+        let model = format!("gemini-{family}");
+        let key = format!("google/gemini-4-{family}");
+        let lookup = lookup_with_all_catalogs(
+            HashMap::from([(key.clone(), pricing(1.0, 2.0))]),
+            HashMap::from([(key.clone(), pricing(3.0, 4.0))]),
+            HashMap::from([(key.clone(), pricing(5.0, 6.0))]),
+        );
+        for (source, rate) in [
+            (None, 1.0),
+            (Some("litellm"), 1.0),
+            (Some("openrouter"), 3.0),
+            (Some("models.dev"), 5.0),
+        ] {
+            let result = lookup.lookup_with_pricing_source(&model, source).unwrap();
+            assert_eq!(result.matched_key, key);
+            assert_eq!(result.pricing.input_cost_per_token, Some(rate));
+        }
+        assert!(lookup.lookup_with_provider(&model, Some("other")).is_none());
+        assert!(lookup.lookup(&format!("{model}-preview")).is_none());
+        assert!(lookup.lookup(family).is_none());
+    }
+}
+
+#[test]
 fn kimi_k31_aliases_select_api_rates_and_never_a_subscription_price() {
     let mut catalog = HashMap::new();
     for suffix in ["", "-highspeed"] {

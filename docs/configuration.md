@@ -128,7 +128,7 @@ GPT-5.6/Sol, Kimi, Grok Composer, GLM, LongCat, Gemini, and Claude Opus 5 aliase
 | `include_defaults` | `true` | Append the bundled alias rules after user rules. Set to `false` to replace that list entirely. |
 | `rules` | empty | Ordered `[[rules]]` entries with required `pattern` and `model` strings. |
 | `rules.pattern` | required | Full-name match, ignoring ASCII case. `*` matches any sequence, including an empty one; all other characters are literal. |
-| `rules.model` | required | Final model name used for grouping, display, and exact pricing lookup. |
+| `rules.model` | required | Final model name used for grouping, display, and [price selection](pricing.md#model-identity-before-pricing). |
 
 User rules run in file order before defaults; the first matching rule wins. Put
 specific exceptions before broader wildcards. Each rule is compared against the
@@ -144,14 +144,15 @@ preserve a particular spelling, for example `pattern = "gpt-5.6"` and
 The bundled defaults group `Gemini 4 Neon (High)`, `gemini-4-neon-medium`, and
 `Gemini Neon` under `gemini-neon`. The same rules group the old and new names
 for Hydrogen, Argon, and Carbon under `gemini-hydrogen`, `gemini-argon`, and
-`gemini-carbon`, respectively.
+`gemini-carbon`, respectively. These four models keep their `gemini-4-*`
+price keys in public catalogs and `custom-pricing.json`.
 
 A matched target is used verbatim, without recursively applying another rule
 or normalizing it again. The mapped identity is shared by Models, TUI views,
-Sessions, and `pricing lookup`; model mapping also changes which price is used.
-Put custom prices under the final name in `custom-pricing.json`. Unmatched
-prices keep their existing explicit unpriced behavior. Grouping dimensions such
-as Client, Provider, and Workspace continue to split rows when selected.
+Sessions, and `pricing lookup`. Put custom prices under the model's price key
+in `custom-pricing.json`. Models with no matching price remain unpriced.
+Grouping dimensions such as Client, Provider, and Workspace continue to split
+rows when selected.
 
 The file is read once at command startup. A rule edit takes effect on the next
 invocation and invalidates the aggregate Generation cache. Valid input-record

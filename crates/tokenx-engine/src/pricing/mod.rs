@@ -596,7 +596,7 @@ impl PricingService {
         billing_provider: Option<&str>,
     ) -> Option<LookupResult> {
         self.custom
-            .lookup_with_billing_provider(model_id, billing_provider)
+            .lookup_with_billing_provider(lookup::pricing_model_id(model_id), billing_provider)
             .map(|result| LookupResult {
                 pricing: result.pricing.clone(),
                 pricing_source: "Custom".into(),
@@ -987,7 +987,7 @@ impl ResolvedPublicPricingCatalogs {
 
     fn fingerprint(&self) -> String {
         let mut digest = Sha256::new();
-        digest.update(b"tokenx-pricing-catalog-data-v4\0");
+        digest.update(b"tokenx-pricing-catalog-data-v5\0");
         update_catalog_digest(&mut digest, CACHED_CATALOG_FILES[0], self.litellm.as_ref());
         update_catalog_digest(
             &mut digest,
