@@ -56,10 +56,15 @@ impl BillingProvider {
     }
 }
 
+/// Claude's per-model snapshot amount, before and after transcript reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ClaudeCostSnapshot {
+    pub(crate) usd: Option<f64>,
+}
+
 /// Source-neutral runtime usage payload produced by session parsers.
 ///
-/// Input-record shards persist an explicit cost-free wire DTO rather than
-/// serializing this runtime type directly.
+/// Shards retain source evidence and exclude all derived prices.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UsageRecord {
     #[serde(deserialize_with = "intern::de_intern")]
@@ -94,7 +99,7 @@ pub struct UsageRecord {
     #[serde(default)]
     pub(crate) claude_input_is_split: bool,
     /// Cumulative Claude cost-state model total, reconciled before pricing.
-    pub(crate) claude_is_cost_snapshot: bool,
+    pub(crate) claude_cost_snapshot: Option<ClaudeCostSnapshot>,
     /// Native Claude session identity for cost reconciliation, independent of
     /// the legacy filename-based session grouping key.
     #[serde(deserialize_with = "intern::de_intern_opt")]
@@ -428,7 +433,7 @@ impl UsageRecord {
             cost_is_complete: false,
             pricing_error: None,
             claude_input_is_split: false,
-            claude_is_cost_snapshot: false,
+            claude_cost_snapshot: None,
             claude_session_id: None,
             copilot_context: None,
             message_count: default_message_count(),

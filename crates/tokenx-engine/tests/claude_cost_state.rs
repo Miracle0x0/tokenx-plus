@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokenx_engine::pricing::{ModelPricing, PricingService, ResolvedPricingSnapshot};
+use tokenx_engine::pricing::{
+    ModelPricing, PricingDiagnosticKind, PricingService, ResolvedPricingSnapshot,
+};
 use tokenx_engine::scanner::ScannerSettings;
 use tokenx_engine::{
     AcquisitionConfig, AcquisitionEngine, CalendarContext, ClientId, ClientSelection,
@@ -34,6 +36,16 @@ fn snapshot(models: Value) -> Value {
 }
 
 fn acquire(home: &Path, cache: &Path, rate: f64, mappings: ModelMappings) -> Generation {
+    acquire_range(home, cache, rate, mappings, DateRange::none())
+}
+
+fn acquire_range(
+    home: &Path,
+    cache: &Path,
+    rate: f64,
+    mappings: ModelMappings,
+    dates: DateRange,
+) -> Generation {
     let service = PricingService::new(
         ["claude-haiku-5.5", "claude-opus-5"]
             .into_iter()
@@ -60,7 +72,7 @@ fn acquire(home: &Path, cache: &Path, rate: f64, mappings: ModelMappings) -> Gen
     ));
     let config = AcquisitionConfig::new(
         home.to_owned(),
-        DateRange::none(),
+        dates,
         ClientUniverse::new([ClientId::Claude]).unwrap(),
         ScannerSettings::default(),
         CalendarContext::explicit("UTC").unwrap(),
@@ -81,6 +93,149 @@ fn models(generation: &Generation) -> tokenx_engine::ModelProjection {
             GroupBy::Model,
         )
         .unwrap()
+}
+
+#[test]
+fn haiku_recorded_cost_only_fills_ambiguous_usage_after_dedup_and_date_filtering() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/transcripts");
+    let mut usage = model_usage(150_000, 0, 0, 0);
+    usage["costUSD"] = json!(50.0);
+    let state = snapshot(json!({"claude-haiku-5-5": usage}));
+    let detail = json!({"type":"assistant","sessionId":"session","requestId":"req",
+        "timestamp":"2026-10-10T10:00:00Z","message":{
+        "id":"message","model":"claude-haiku-5.5","usage":{"input_tokens":10}}});
+    let path = root.join("session.jsonl");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&path, format!("{state}\n")).unwrap();
+    let run = |rate, dates| {
+        acquire_range(
+            home.path(),
+            cache.path(),
+            rate,
+            ModelMappings::default(),
+            dates,
+        )
+    };
+    for _ in 0..2 {
+        let generation = run(1.0, DateRange::none());
+        let report = models(&generation);
+        assert_eq!((report.total_tokens, report.total_cost), (150_000, 50.0));
+        assert!(generation.pricing_diagnostics().is_empty());
+        assert!(report.cost_provenance.complete);
+        let origin = report.cost_provenance.sources.first().unwrap();
+        assert_eq!(origin.source.as_ref(), "ClaudeCostState");
+        assert_eq!(origin.matched_key.as_ref(), "claude-haiku-5-5");
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{detail}").unwrap();
+    drop(file);
+    write(&root.join("mirror.jsonl"), &[state, detail]);
+    let day = |d| {
+        let date = jiff::civil::Date::new(2026, 10, d).unwrap();
+        DateRange::bounded(Some(date), Some(date)).unwrap()
+    };
+    for rate in [1.0, 2.0] {
+        let all = run(rate, DateRange::none());
+        let report = models(&all);
+        assert_eq!((report.total_tokens, report.total_cost), (150_000, 50.0));
+        assert!(report.cost_provenance.complete);
+        assert_eq!(report.cost_provenance.sources.len(), 2);
+        assert!(all.pricing_diagnostics().is_empty());
+        let residual = models(&run(rate, day(9)));
+        let billed = models(&run(rate, day(10)));
+        assert_eq!(
+            (residual.total_tokens, residual.total_cost),
+            (149_990, 50.0 - 10.0 * rate)
+        );
+        assert_eq!((billed.total_tokens, billed.total_cost), (10, 10.0 * rate));
+    }
+    let inconsistent = run(6.0, DateRange::none());
+    assert_eq!(models(&inconsistent).total_cost, 60.0);
+    assert_eq!(
+        inconsistent.pricing_diagnostics()[0].kind(),
+        PricingDiagnosticKind::RequestTierUnavailable
+    );
+}
+
+#[test]
+fn haiku_requires_a_single_snapshot_covering_all_merged_buckets() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/transcripts");
+    let save = |name: &str, input, read, amount| {
+        let mut usage = model_usage(input, 0, read, 0);
+        usage["costUSD"] = json!(amount);
+        write(
+            &root.join(name),
+            &[snapshot(json!({"claude-haiku-5-5": usage}))],
+        );
+    };
+    let run = || acquire(home.path(), cache.path(), 1.0, ModelMappings::default());
+    save("a.jsonl", 90_000, 0, 1.0);
+    save("b.jsonl", 80_000, 20_000, 2.0);
+    let merged = run();
+    assert_eq!(models(&merged).total_tokens, 110_000);
+    assert_eq!(models(&merged).total_cost, 0.0);
+    assert_eq!(
+        merged.pricing_diagnostics()[0].kind(),
+        PricingDiagnosticKind::RequestTierUnavailable
+    );
+    save("c.jsonl", 90_000, 20_000, 2.5);
+    let covered = run();
+    assert_eq!(models(&covered).total_tokens, 110_000);
+    assert_eq!(models(&covered).total_cost, 2.5);
+    assert!(covered.pricing_diagnostics().is_empty());
+}
+
+#[test]
+fn haiku_missing_invalid_and_conflicting_amounts_keep_the_tier_diagnostic() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/transcripts");
+    let run = || acquire(home.path(), cache.path(), 1.0, ModelMappings::default());
+    let check = || {
+        let generation = run();
+        let report = models(&generation);
+        assert_eq!((report.total_tokens, report.total_cost), (100_001, 0.0));
+        assert!(!report.cost_provenance.complete);
+        assert_eq!(
+            generation.pricing_diagnostics()[0].kind(),
+            PricingDiagnosticKind::RequestTierUnavailable
+        );
+    };
+    let mut usage = model_usage(100_001, 0, 0, 0);
+    usage.as_object_mut().unwrap().remove("costUSD");
+    for fields in [
+        json!({}),
+        json!({"costUSD":-1}),
+        json!({"costUSD":"bad"}),
+        json!({"costUSD":1.5,"webSearchRequests":1}),
+    ] {
+        let mut model = usage.clone();
+        model
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        write(
+            &root.join("s.jsonl"),
+            &[snapshot(json!({"claude-haiku-5-5":model}))],
+        );
+        check();
+    }
+    for (name, amount) in [("s.jsonl", 1.0), ("mirror.jsonl", 2.0)] {
+        usage["costUSD"] = json!(amount);
+        write(
+            &root.join(name),
+            &[snapshot(json!({"claude-haiku-5-5":usage}))],
+        );
+    }
+    check();
 }
 
 #[test]

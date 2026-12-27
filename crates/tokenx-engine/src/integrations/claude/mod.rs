@@ -316,7 +316,7 @@ impl ClaudeFold {
                 {
                     continue;
                 }
-                if message.claude_is_cost_snapshot {
+                if message.claude_cost_snapshot.is_some() {
                     self.cost_states.push(self.health.len(), message);
                     continue;
                 }
@@ -353,26 +353,32 @@ impl ClaudeFold {
                 .check(crate::engine::AcquisitionPhase::Folding)?;
             let (next_input, message) =
                 entry.map_err(crate::integrations::InputPipelineError::ClaudeReconciliation)?;
-            if matches!(
-                crate::finalization::record_finalization(&message),
-                crate::finalization::RecordFinalization::Accept
-            ) {
-                self.cost_states.subtract_transcript(&message);
-            }
             if input_index != next_input {
-                Self::emit(&mut messages, &mut self.health[input_index].2, ctx, sink);
+                Self::emit(
+                    &mut messages,
+                    &mut self.health[input_index].2,
+                    ctx,
+                    sink,
+                    Some(&mut self.cost_states),
+                );
                 input_index = next_input;
             }
             messages.push(message);
         }
         if !messages.is_empty() {
-            Self::emit(&mut messages, &mut self.health[input_index].2, ctx, sink);
+            Self::emit(
+                &mut messages,
+                &mut self.health[input_index].2,
+                ctx,
+                sink,
+                Some(&mut self.cost_states),
+            );
         }
         for (owner, message) in self.cost_states.into_records() {
             ctx.cancellation()
                 .check(crate::engine::AcquisitionPhase::Folding)?;
             messages.push(message);
-            Self::emit(&mut messages, &mut self.health[owner].2, ctx, sink);
+            Self::emit(&mut messages, &mut self.health[owner].2, ctx, sink, None);
         }
         for (path, status, rejections) in self.health {
             ctx.record_health(path, status, rejections);
@@ -385,16 +391,33 @@ impl ClaudeFold {
         rejections: &mut crate::input_health::RejectionSummary,
         ctx: &FoldContext<'_>,
         sink: &mut BoundUsageSink<'_>,
+        mut snapshots: Option<&mut cost_state::CostStateReconciliation>,
     ) {
         // Maxima from valid records may together overflow; revalidate before
-        // pricing. Shards retain each input's unmerged, cost-free observations.
+        // pricing. Shards retain each input's unmerged source observations.
         rejections.merge(&crate::finalization::retain_source_eligible_messages(
             messages,
         ));
-        rejections.merge(&crate::finalization::price_source_eligible_messages(
+        rejections.merge(&crate::finalization::price_source_eligible_messages_with(
             messages,
-            ctx.pricing,
             &ctx.model_mappings,
+            |message| {
+                let Some(states) = &mut snapshots else {
+                    return ctx.pricing.apply(message);
+                };
+                // Detail outside the report can reduce an in-range snapshot.
+                let pricing = if message.model_id.as_ref()
+                    == crate::model_aliases::CLAUDE_HAIKU_55_MODEL_ID
+                {
+                    ctx.pricing.across_dates()
+                } else {
+                    ctx.pricing
+                };
+                let result = pricing.apply(message);
+                // Pricing failures still account for observed token overlap.
+                states.subtract_transcript(message);
+                result
+            },
         ));
         rejections.merge(&pipeline_cache::emit_messages(messages.drain(..), sink));
     }

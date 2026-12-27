@@ -6,7 +6,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::input_health::{RecordRejectionReason, RejectionSummary};
-use crate::records::UsageRecord;
+use crate::model_aliases::CLAUDE_HAIKU_55_MODEL_ID;
+use crate::records::{ClaudeCostSnapshot, UsageRecord};
 use crate::TokenBreakdown;
 
 #[derive(Deserialize)]
@@ -49,6 +50,19 @@ pub(super) fn append_records(
         }
     };
     for (model, value) in state.model_usage {
+        // Invalid or missing monetary evidence must not erase valid tokens.
+        let usd = value
+            .get("costUSD")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0)
+            .filter(|_| {
+                value
+                    .get("webSearchRequests")
+                    .is_none_or(|n| n.as_u64() == Some(0))
+            })
+            .filter(|_| {
+                crate::model_aliases::normalize_model_syntax(&model) == CLAUDE_HAIKU_55_MODEL_ID
+            });
         let usage: ModelUsage = match serde_json::from_value(value) {
             Ok(usage) => usage,
             Err(_) => {
@@ -71,7 +85,7 @@ pub(super) fn append_records(
             },
             0.0,
         );
-        record.claude_is_cost_snapshot = true;
+        record.claude_cost_snapshot = Some(ClaudeCostSnapshot { usd });
         record.is_aggregate = true;
         record.claude_input_is_split = true;
         record.message_count = 0;
@@ -114,12 +128,29 @@ impl CostStateReconciliation {
             .and_modify(|(_, existing)| {
                 // Each file supplies its last snapshot. Mirrored files may
                 // carry older cumulative totals; never sum these copies.
+                let previous = existing.tokens.clone();
                 existing.tokens.input = existing.tokens.input.max(record.tokens.input);
                 existing.tokens.output = existing.tokens.output.max(record.tokens.output);
                 existing.tokens.cache_read =
                     existing.tokens.cache_read.max(record.tokens.cache_read);
                 existing.tokens.cache_write =
                     existing.tokens.cache_write.max(record.tokens.cache_write);
+                // Only a snapshot covering the entire merged token vector can
+                // supply its cost. Equal copies must agree on the amount.
+                if existing.tokens == record.tokens {
+                    let conflict = previous == existing.tokens
+                        && existing.claude_cost_snapshot.is_some()
+                        && existing.claude_cost_snapshot != record.claude_cost_snapshot;
+                    existing.claude_cost_snapshot = if conflict {
+                        Some(ClaudeCostSnapshot { usd: None })
+                    } else {
+                        record.claude_cost_snapshot
+                    };
+                } else if existing.tokens != previous {
+                    // No single copy owns these maxima yet. A later copy may
+                    // cover them exactly, unlike two conflicting full copies.
+                    existing.claude_cost_snapshot = None;
+                }
             })
             .or_insert((owner, record));
     }
@@ -134,10 +165,30 @@ impl CostStateReconciliation {
         // Detailed records keep their timestamps and cache durations. Only the
         // positive, unrepresented part of each cumulative bucket is emitted.
         let mut uncovered = record.tokens.clone();
-        if let Some((_, exact)) = totals.get_mut(&record.raw_model_id) {
-            subtract_buckets(&mut exact.tokens, &mut uncovered);
+        let target = if totals.len() == 1 {
+            totals.values_mut().next()
+        } else {
+            totals.get_mut(&record.raw_model_id)
+        };
+        if let Some((_, remaining)) = target {
+            subtract_buckets(&mut remaining.tokens, &mut uncovered);
+            if !crate::finalization::has_positive_tokens(&uncovered) {
+                if let Some(snapshot) = &mut remaining.claude_cost_snapshot {
+                    snapshot.usd = snapshot
+                        .usd
+                        .filter(|_| {
+                            record.cost_is_complete
+                                && record.model_id.as_ref() == CLAUDE_HAIKU_55_MODEL_ID
+                        })
+                        .map(|usd| usd - record.cost)
+                        .filter(|usd| *usd >= 0.0);
+                }
+                return;
+            }
         }
+        // A response that spans raw aliases has no per-alias cost split.
         for (_, remaining) in totals.values_mut() {
+            remaining.claude_cost_snapshot = Some(ClaudeCostSnapshot { usd: None });
             subtract_buckets(&mut remaining.tokens, &mut uncovered);
         }
     }

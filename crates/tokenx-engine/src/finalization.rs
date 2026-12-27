@@ -62,6 +62,10 @@ pub(crate) fn apply_canonical_token_pricing(
             service_tier: message.service_tier.as_deref(),
             billing_provider: message.billing_provider.as_deref(),
             is_aggregate: message.is_aggregate,
+            claude_snapshot_usd: message
+                .claude_cost_snapshot
+                .and_then(|s| s.usd)
+                .map(|usd| (message.raw_model_id.as_ref(), usd)),
         },
     )?;
 
@@ -202,6 +206,20 @@ impl<'a> RecordPricing<'a> {
         }
     }
 
+    pub(crate) fn across_dates(self) -> Self {
+        Self {
+            dates: None,
+            ..self
+        }
+    }
+
+    pub(crate) fn apply(
+        self,
+        message: &mut UsageRecord,
+    ) -> Result<(), pricing::PricingComputationError> {
+        apply_canonical_token_pricing(message, self.for_timestamp(message.timestamp))
+    }
+
     fn for_timestamp(self, timestamp: i64) -> Option<&'a pricing::PricingService> {
         if let Some((dates, calendar)) = self.dates {
             if !calendar
@@ -220,6 +238,14 @@ pub(crate) fn price_source_eligible_messages<M: AsMut<records::UsageRecord>>(
     pricing: RecordPricing<'_>,
     model_mappings: &ModelMappings,
 ) -> input_health::RejectionSummary {
+    price_source_eligible_messages_with(messages, model_mappings, |message| pricing.apply(message))
+}
+
+pub(crate) fn price_source_eligible_messages_with<M: AsMut<records::UsageRecord>>(
+    messages: &mut Vec<M>,
+    model_mappings: &ModelMappings,
+    mut price: impl FnMut(&mut UsageRecord) -> Result<(), pricing::PricingComputationError>,
+) -> input_health::RejectionSummary {
     let mut model_cache = HashMap::new();
     let mut rejections = input_health::RejectionSummary::default();
 
@@ -227,9 +253,7 @@ pub(crate) fn price_source_eligible_messages<M: AsMut<records::UsageRecord>>(
         let message = message.as_mut();
         canonicalize_message_model(message, &mut model_cache, model_mappings);
         refresh_derived_message_fields(message);
-        if let Err(error) =
-            apply_canonical_token_pricing(message, pricing.for_timestamp(message.timestamp))
-        {
+        if let Err(error) = price(message) {
             match error {
                 pricing::PricingComputationError::UnsupportedServiceTier { .. }
                 | pricing::PricingComputationError::MissingServiceTierRate { .. }

@@ -148,9 +148,10 @@ before grouping and pricing and produces local usage's authoritative
 Model identity and token buckets are primary accounting facts. Cost is a
 secondary projection and never controls eligibility.
 
-- Parsers ignore app/vendor `cost`, credits, spend, and billing-total fields.
-- Finalization clears any parser/cache cost and derives cost only from
-  canonical model identity, provider scope, observed service tier, and token buckets.
+- Parsers exclude credits, spend and billing totals. [ADR 0045](0045-haiku-snapshot-cost.md)
+  defines the narrow use of a recorded per-model Claude Code amount.
+- Finalization clears prior estimates and prices usage using canonical model
+  identity, provider scope, observed service tier and token buckets.
 - In automatic lookup, custom pricing has highest priority and matches the
   final canonical model id exactly, case-insensitively. A forced Pricing Source
   limits lookup to that source, including when the selected source is custom.

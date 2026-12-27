@@ -178,7 +178,7 @@ contract; compressed Codex archives use the generic whole-file path.
 Every cold parse, Codex append merge, and race reparse owns one raw
 `UsageRecord` vector. Before publishing a shard, the fold validates stable
 source eligibility and removes zero-token rows and rejected records in place.
-The shard body therefore contains source-eligible, cost-free records, while its
+The shard body therefore contains eligible observations without derived prices. Its
 header contains parser rejections plus the stable eligibility rejections found
 at that boundary.
 
@@ -268,7 +268,7 @@ never publishes a shard.
 Cache writes serialize borrowed source-neutral, source-eligible `UsageRecord`
 slices and do not clone records merely to construct a cache representation.
 Stable source rejections persist only as aggregate header counts. Runtime
-pricing rejections are recomputed from the cost-free body and never become
+pricing rejections are recomputed from the original observations and never become
 sticky cache state.
 Decoder-semantic changes alter the owning integration's source-derived contract
 fingerprint automatically; shared decoding changes alter every contract.

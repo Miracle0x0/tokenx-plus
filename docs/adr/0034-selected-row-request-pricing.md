@@ -21,8 +21,9 @@ another source. Custom rows without an explicit 100k card retain their flat rate
 For canonical Haiku 5.5, prompt size includes ordinary input plus cache reads and
 writes. A prompt strictly above 100,000 tokens selects the high card for the
 whole request, including output and each observed cache duration. Aggregates
-above the boundary cannot establish individual request prices and retain tokens
-without a cost estimate. Diagnostics name the missing bucket or request boundary.
+above the boundary cannot establish individual request prices. They keep their
+tokens with a diagnostic unless [ADR 0045](0045-haiku-snapshot-cost.md) supplies
+a reconciled Claude Code amount.
 
 For the enumerated pre-5.6 GPT-5 models, including dated snapshots, missing
 cache-write fields in a selected native OpenAI LiteLLM/OpenRouter row inherit

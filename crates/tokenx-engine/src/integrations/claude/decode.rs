@@ -870,7 +870,9 @@ impl ClaudeParseState {
 
     pub(super) fn matches_records(&self, records: &[UsageRecord]) -> bool {
         self.provider_confidences.len() == records.len()
-            && records.iter().all(|record| !record.claude_is_cost_snapshot)
+            && records
+                .iter()
+                .all(|record| record.claude_cost_snapshot.is_none())
     }
 }
 

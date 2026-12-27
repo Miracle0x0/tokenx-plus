@@ -4,6 +4,7 @@ pub(crate) const COMMANDCODE_UNKNOWN_MODEL_ID: &str = "commandcode-model-unknown
 pub(crate) const DEEPSEEK_V4_PRO_BETA_ALIAS: &str = "model1";
 pub(crate) const DEEPSEEK_V4_FLASH_BETA_ALIAS: &str = "model2";
 pub(crate) const CLAUDE_OPUS_5_MODEL_ID: &str = "claude-opus-5";
+pub(crate) const CLAUDE_HAIKU_55_MODEL_ID: &str = "claude-haiku-5.5";
 
 const CLAUDE_FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 const OPENAI_REASONING_TIERS: &[&str] =

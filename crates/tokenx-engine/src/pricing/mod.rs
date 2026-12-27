@@ -44,6 +44,8 @@ pub(crate) struct UsagePricingContext<'a> {
     pub service_tier: Option<&'a str>,
     pub billing_provider: Option<&'a str>,
     pub is_aggregate: bool,
+    /// Raw model key and recorded dollars remaining after detail reconciliation.
+    pub claude_snapshot_usd: Option<(&'a str, f64)>,
 }
 
 pub type PricingDiagnostics = Vec<PricingDiagnostic>;
@@ -570,13 +572,30 @@ impl PricingService {
             usage,
             context.is_aggregate,
         )?;
-        let pricing = request_rates::haiku_rates(
+        let haiku = request_rates::haiku_rates(
             &pricing,
             canonical_model_id,
             &result.pricing_source,
             usage,
             context.is_aggregate,
-        )?;
+        );
+        if let (Err(PricingComputationError::AmbiguousRequestTier { .. }), Some((key, usd))) =
+            (&haiku, context.claude_snapshot_usd)
+        {
+            if result.pricing_source != "Custom" {
+                return Ok(CostEstimate {
+                    cost: usd,
+                    complete: true,
+                    origin: Some(PriceOrigin {
+                        source: crate::records::intern::intern("ClaudeCostState"),
+                        matched_key: crate::records::intern::intern(key),
+                        billing_provider: None,
+                        service_tier: None,
+                    }),
+                });
+            }
+        }
+        let pricing = haiku?;
         Ok(CostEstimate {
             cost: compute_cost(&pricing, usage)?,
             complete: provenance::covers_usage(&pricing, usage),

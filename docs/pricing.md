@@ -1,7 +1,7 @@
 # Pricing semantics
 
-Tokenx pricing estimates what parsed token buckets would cost under the
-configured pricing catalog. It is not an invoice reconciler.
+Tokenx estimates token costs using configured prices. It identifies the
+recorded Claude Code amounts used for eligible Haiku 5.5 aggregates separately.
 
 ## Local usage cost
 
@@ -142,9 +142,16 @@ For Haiku 5.5, ordinary input plus cache reads and writes determines prompt size
 Strictly above 100,000 tokens, the selected row's `_above_100k_tokens` rates apply
 to the entire request, including output and each cache-write duration. A missing
 used-bucket rate excludes cost with a diagnostic. Aggregated usage above the
-boundary retains tokens with `requestTierUnavailable`. No rate is borrowed from
-another catalog. A custom row without an explicit 100k card retains its flat
-price. See [request pricing](adr/0034-selected-row-request-pricing.md).
+boundary cannot establish the price of each request. A custom row without an
+explicit 100k card retains its flat price.
+
+When a public catalog cannot price a Claude Code aggregate for this reason,
+Tokenx uses the model's recorded `costUSD` minus the cost of deduplicated
+assistant and advisor records already counted for that session and model.
+The remaining amount follows the snapshot's session start time. The calculation
+includes matching detail outside the selected dates. Missing or conflicting
+amounts, incomplete detail prices and negative remainders leave the aggregate
+unpriced with `requestTierUnavailable`. See [Haiku snapshot accounting](adr/0045-haiku-snapshot-cost.md).
 
 ### Claude Code cache durations
 
@@ -172,7 +179,7 @@ An observed one-hour write without a valid one-hour rate retains its tokens
 but excludes that record's cost. The generation reports
 `cacheWrite1hUnavailable` and `availableWithWarnings` when catalogs are
 otherwise available. Explicit zero rates are valid. These diagnostics survive
-generation-cache reuse; repricing uses the duration evidence in cost-free input
+generation-cache reuse; repricing uses the duration evidence in input
 shards. See [ADR 0017](adr/0017-claude-code-cache-duration-pricing.md).
 
 ### DeepSeek V4 time-period pricing
@@ -197,7 +204,7 @@ Tokenx resolves model identity before aggregation and pricing. The optional
 [`model-mappings.toml`](configuration.md#model-mappings) supplies ordered exact
 or `*` wildcard rules ahead of the bundled aliases. A missing file enables the
 bundled defaults, while an invalid file is a configuration error. Parsers and
-cost-free input shards retain raw observations. Both usage and `pricing lookup`
+input shards retain raw observations. Both usage and `pricing lookup`
 apply the configured rules once. All names merged into a model share one price
 key, which normally equals the final mapped name.
 
@@ -308,9 +315,9 @@ Models JSON includes `costProvenance` on each model and on `data.totals`. TUI ex
 }
 ```
 
-`source` names the selected pricing catalog or custom configuration, and `matchedKey` retains its exact row key. `billingProvider` identifies a matched custom billing scope; it is null for global custom and public rows. `serviceTier` retains the observed tier or null. Aggregates contain the sorted union of participating sources, including mixed catalogs and explicit zero prices.
+`source` names the selected catalog, custom configuration, or `ClaudeCostState`. `matchedKey` identifies the price row or the original Claude `modelUsage` key. `billingProvider` identifies a matched custom billing scope. `serviceTier` retains the observed tier or null. Aggregates contain the sorted union of participating sources, including mixed catalogs and explicit zero prices.
 
-`complete` means every participating token-bearing record had rates for its used buckets. Unmatched models, unavailable pricing, incomplete selected rates, and excluded pricing errors make it false. Explicit zero rates remain complete; a zero cost alone cannot establish free usage. An empty aggregate has no sources and is complete. Source availability and local input health remain separate diagnostics.
+`complete` means every participating token-bearing record had rates for its used buckets or a reconciled Claude snapshot amount. Unmatched models, unavailable pricing, incomplete selected rates, and excluded pricing errors make it false. Explicit zero rates remain complete. A zero cost alone cannot establish free usage. An empty aggregate has no sources and is complete. Source availability and local input health remain separate diagnostics.
 
 Origins and completeness are retained in the generation and follow client filtering and regrouping. Source-record shards stay free of derived prices and provenance, so changed pricing is applied again to the same token evidence. See [ADR 0030](adr/0030-price-provenance.md).
 
@@ -329,12 +336,10 @@ Identical fetched data renews only the file timestamp; changed data replaces
 the cache atomically. Deleting these files forces a fetch on the next online lookup
 or usage load that needs pricing; offline runs report missing catalogs.
 
-Input-record shards are cost-free: they retain token buckets, timestamps, and
-model/provider identity, separate billing evidence, observed service tier, and
-cache-duration evidence,
-but not derived prices. The Generation cache contains aggregated costs and is
-invalidated when the pricing
-context, including source order, changes.
+Input-record shards retain token buckets, timestamps, model/provider identity,
+separate billing evidence, observed service tier, cache durations and eligible
+Haiku snapshot amounts. Derived prices and reconciled amounts live only in
+the Generation cache, which is invalidated when the pricing context changes.
 
 In online mode, headless usage commands refresh missing or expired public catalogs before
 building their generation. The TUI enters immediately from its captured local

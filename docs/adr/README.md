@@ -48,6 +48,7 @@ Architecture decision records (ADRs) document accepted Tokenx contracts and the 
 | [0042](0042-verified-models-cache-reuse.md) | Verified generation reuse for Models | Accepted |
 | [0043](0043-gemini-price-keys.md) | Gemini model names and price keys | Accepted |
 | [0044](0044-kunavo-request-pricing.md) | Kunavo request pricing from models.dev | Accepted |
+| [0045](0045-haiku-snapshot-cost.md) | Claude Code recorded cost for Haiku aggregates | Accepted |
 
 ## Conventions
 

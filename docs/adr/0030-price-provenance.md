@@ -14,7 +14,7 @@ The pricing service returns the calculated cost, its selected catalog/custom row
 
 Canonical model, client-total, agent, and daily-client buckets retain a sorted union of origins plus an all-records completeness flag. Projection merges these values over the selected clients. Model and total JSON, and exported agent and daily JSON, expose `costProvenance` with `complete` and `sources`. Empty aggregates have an empty union and are complete; an unpriced participating record makes the aggregate incomplete. Explicit zero rates participate with their real origin and remain complete. Missing used-bucket rates are incomplete even where existing ordinary estimation computes a partial amount.
 
-This is catalog-estimate provenance only. It does not add vendor-reported bills or compatibility graph APIs. Origin sets do not retain paths, session payloads, or credentials. Sources survive generation serialization and regrouping. Input shards exclude both derived cost and its provenance, so a new pricing snapshot recomputes them together. The generation format advances without legacy readers.
+[ADR 0045](0045-haiku-snapshot-cost.md) identifies reconciled Haiku amounts with the `ClaudeCostState` source and original model key. Origin sets do not retain paths, session payloads, or credentials. Sources survive generation serialization and regrouping. Input shards exclude both derived cost and its provenance, so a new pricing snapshot recomputes them together. The generation format advances without legacy readers.
 
 ## Consequences
 

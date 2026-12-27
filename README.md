@@ -50,7 +50,7 @@ When running from source, replace `tokenx` with `./target/release/tokenx` (Windo
 
 ## Behavior
 
-- **Local usage remains local.** Token accounting is derived from accepted local records. Vendor spend, credits, balances, and cost-only rows are not mixed into local token cost.
+- **Local usage remains local.** Costs require recorded tokens. For Haiku 5.5 aggregates whose request tiers are unknown, Tokenx can use the [remaining Claude Code snapshot amount](docs/pricing.md#haiku-55-prompt-length-pricing). Credits, balances, and cost-only rows are excluded.
 - **Failures remain visible.** Unreadable inputs, rejected records, unknown attribution, and unmatched pricing appear as errors or Data Health diagnostics instead of guessed success.
 - **Identity is stable.** One generated client catalog defines command IDs, display names, integration bindings, caches, and projections.
 - **Views share one generation.** CLI Models and TUI views project the same immutable acquisition result; changing a view, including configured machine grouping, does not rescan inputs.

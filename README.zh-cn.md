@@ -50,7 +50,7 @@ tokenx config init-model-mappings --no-spinner
 
 ## 行为边界
 
-- **本地用量留在本地。** Token 统计只从已接受的本地记录派生；供应商花费、积分、余额和只有金额的记录不会混入本地 token 成本。
+- **本地用量留在本地。** 只有记录了 token 的用量才计入成本。Haiku 5.5 汇总用量无法确定逐请求价档时，Tokenx 可采用 [Claude Code 快照扣除已计明细后的金额](docs/pricing.md#haiku-55-prompt-length-pricing)。积分、余额和只有金额的记录不计入成本。
 - **失败保持可见。** 无法读取的输入、被拒绝的记录、未知归属和无法匹配的价格会作为错误或 Data Health 诊断显示，而不是伪装成成功。
 - **身份保持稳定。** 同一份生成式客户端 catalog 定义命令 ID、展示名称、integration 绑定、缓存和投影。
 - **视图共享同一 generation。** CLI Models 与 TUI 视图投影同一份不可变采集结果；切换视图或按配置的机器标签分组不会重新扫描输入。

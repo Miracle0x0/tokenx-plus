@@ -104,7 +104,9 @@ pub(super) fn haiku_rates<'a>(
     usage: &TokenBreakdown,
     aggregate: bool,
 ) -> Result<Cow<'a, ModelPricing>, PricingComputationError> {
-    if crate::model_aliases::canonicalize_model_id(model) != "claude-haiku-5.5" {
+    if crate::model_aliases::canonicalize_model_id(model)
+        != crate::model_aliases::CLAUDE_HAIKU_55_MODEL_ID
+    {
         return Ok(Cow::Borrowed(pricing));
     }
     let declared = [

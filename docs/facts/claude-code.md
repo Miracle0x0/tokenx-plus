@@ -62,8 +62,10 @@ supply agent attribution, and genuine user prompts still mark turns.
 `cost-state` carries a native `sessionId`, a Unix-millisecond `startTime`, and
 `modelUsage` keyed by model. Each model's `inputTokens`, `outputTokens`,
 `cacheReadInputTokens`, and `cacheCreationInputTokens` are cumulative counters.
-`thinkingTokens` is included in `outputTokens`. `costUSD` and the top-level
-`totalCostUSD` are not Tokenx pricing inputs.
+`thinkingTokens` is included in `outputTokens`. The per-model `costUSD` can
+supply the [remaining Haiku 5.5 cost](../adr/0045-haiku-snapshot-cost.md)
+when the aggregate lacks request boundaries. The session-wide `totalCostUSD`
+is excluded.
 
 Tokenx subtracts deduplicated assistant and advisor usage, including matching subagents,
 from the final snapshot and adds only positive per-bucket remainders. This
@@ -71,10 +73,10 @@ retains background-only models such as Haiku without double counting.
 Model spellings and `[1m]` context suffixes are reconciled before user model
 mappings. See [ADR 0019](../adr/0019-claude-cost-state-usage.md).
 
-Snapshot-only remainders have no request timestamp or cache-duration split.
-They use session `startTime`, add no messages or turns, and contain no observed
-one-hour write subset. Daily attribution and costs retain these limits even
-when total tokens reconcile exactly.
+Snapshot-only remainders use session `startTime` and add no messages or turns.
+Some snapshots include `cacheCreationEphemeral1hInputTokens` and
+`cacheCreationEphemeral5mInputTokens`. The snapshot decoder uses the combined
+write counter. Only detailed responses contribute a one-hour subset.
 
 ## Catalog identity and pricing
 

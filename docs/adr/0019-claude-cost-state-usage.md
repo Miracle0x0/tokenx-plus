@@ -20,7 +20,7 @@ are required source facts. Malformed model entries are reported independently;
 invalid snapshot metadata is reported without discarding valid transcript
 usage. An invalid last snapshot does not revive an earlier snapshot.
 
-Cost-free source shards retain a typed snapshot marker, the original model
+Source shards retain a typed snapshot marker, the original model
 labels, and the transcript's non-empty native `sessionId` when present. The
 native identity scopes reconciliation even for renamed transcript copies;
 inputs without it retain their decoder-established session scope. Existing
@@ -42,10 +42,10 @@ Snapshot `outputTokens` already includes `thinkingTokens`; it is counted once.
 Snapshot-only usage has no request count or precise request timestamps: it
 contributes zero messages and turns and is attributed to the recorded session
 `startTime`. Detailed usage retains its actual timestamps and cache durations.
-The snapshot has no cache-write duration split, so it provides no observed
-one-hour subset. Tokenx applies its normal catalog/custom pricing to the
-reconciled counters, rather than adding the snapshot's `costUSD`. Missing
-catalog prices retain tokens under the existing pricing contract.
+Only detailed records contribute a one-hour write subset. Tokenx prices
+reconciled counters under the normal catalog and custom rules. For eligible
+Haiku 5.5 aggregates, [ADR 0045](0045-haiku-snapshot-cost.md) specifies how
+to reconcile the snapshot amount with the cost of detailed usage.
 
 The in-memory state contains one total per snapshot session/model. Detailed
 records remain in the existing temporary-file fold; transcripts are not reread.
