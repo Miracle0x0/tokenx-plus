@@ -211,10 +211,10 @@ pub fn parse_commandcode_file(path: &Path) -> SessionParseResult<ScannedInput> {
     let resolved_workspace = project_slug.as_deref().and_then(|project_slug| {
         resolve_commandcode_workspace(path, project_slug, workspace_candidates)
     });
-    let (workspace_key, workspace_label) = resolved_workspace.map_or_else(
-        || (project_slug, fallback_workspace_label),
-        |workspace| (Some(workspace.key), Some(workspace.label)),
-    );
+    let (workspace_key, workspace_label) = resolved_workspace
+        .map_or((project_slug, fallback_workspace_label), |workspace| {
+            (Some(workspace.key), Some(workspace.label))
+        });
     for message in &mut scanned.messages {
         message.set_workspace(workspace_key.clone(), workspace_label.clone());
     }

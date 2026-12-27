@@ -1117,7 +1117,8 @@ fn test_date_presets_are_mutually_exclusive() {
 
 #[test]
 fn test_custom_date_range_must_be_ordered() {
-    cargo_bin_cmd!("tokenx")
+    let home = TempDir::new().unwrap();
+    cmd_with_home(home.path())
         .args([
             "models",
             "--since",
@@ -1125,8 +1126,6 @@ fn test_custom_date_range_must_be_ordered() {
             "--until",
             "2026-07-14",
             "--no-spinner",
-            "--language",
-            "en",
         ])
         .assert()
         .code(2)
