@@ -62,6 +62,9 @@ struct CodeBuddyUsage {
     #[serde(rename = "inputTokens")]
     input_tokens_camel: Option<i64>,
     prompt_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    #[serde(rename = "totalTokens")]
+    total_tokens_camel: Option<i64>,
     #[serde(rename = "output_tokens")]
     output_tokens: Option<i64>,
     #[serde(rename = "outputTokens")]
@@ -98,6 +101,8 @@ impl CodeBuddyUsage {
             ("input_tokens", self.input_tokens),
             ("inputTokens", self.input_tokens_camel),
             ("prompt_tokens", self.prompt_tokens),
+            ("total_tokens", self.total_tokens),
+            ("totalTokens", self.total_tokens_camel),
             ("output_tokens", self.output_tokens),
             ("outputTokens", self.output_tokens_camel),
             ("completion_tokens", self.completion_tokens),
@@ -134,14 +139,13 @@ impl CodeBuddyUsage {
             }
         }
 
-        let tokens = TokenBreakdown {
-            input: first_present(&[
-                self.cached_miss_tokens,
-                self.cache_miss_tokens,
-                self.input_tokens,
-                self.input_tokens_camel,
-                self.prompt_tokens,
-            ]),
+        let misses = self.cached_miss_tokens.or(self.cache_miss_tokens);
+        let prompt = self
+            .input_tokens
+            .or(self.input_tokens_camel)
+            .or(self.prompt_tokens);
+        let mut tokens = TokenBreakdown {
+            input: misses.or(prompt).unwrap_or_default(),
             output: first_present(&[
                 self.output_tokens,
                 self.output_tokens_camel,
@@ -168,28 +172,26 @@ impl CodeBuddyUsage {
             ]),
         };
 
-        let total = checked_codebuddy_token_total(&tokens)?;
-        Ok((total > 0).then_some((tokens, total)))
-    }
-}
-
-fn checked_codebuddy_token_total(tokens: &TokenBreakdown) -> SessionParseResult<i64> {
-    [
-        tokens.input,
-        tokens.output,
-        tokens.cache_read,
-        tokens.cache_write,
-        tokens.reasoning,
-    ]
-    .into_iter()
-    .try_fold(0_i64, |total, value| {
-        total.checked_add(value).ok_or_else(|| {
+        // Explicit misses already exclude cache hits. Only a reported total
+        // can establish that the prompt includes the read counter.
+        if let (None, Some(input), Some(total)) = (
+            misses,
+            prompt,
+            self.total_tokens.or(self.total_tokens_camel),
+        ) {
+            if input.checked_add(tokens.output) == Some(total) {
+                tokens.cache_read = tokens.cache_read.min(input);
+                tokens.input -= tokens.cache_read;
+            }
+        }
+        let total = tokens.checked_total().ok_or_else(|| {
             SessionParseError::invalid(
                 "validate CodeBuddy token count",
                 "token bucket total exceeds i64::MAX",
             )
-        })
-    })
+        })?;
+        Ok((total > 0).then_some((tokens, total)))
+    }
 }
 
 pub(crate) fn parse_codebuddy_jsonl_file(path: &Path) -> SessionParseResult<ScannedInput> {
@@ -578,6 +580,45 @@ fn workspace_from_log_path(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_overlap_requires_a_reported_inclusive_prompt() {
+        use serde_json::json;
+        for (usage, expected) in [
+            (
+                json!({"inputTokens":10,"outputTokens":2,"totalTokens":12,"cacheTokens":3}),
+                (7, 3),
+            ),
+            (
+                json!({"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"prompt_cache_hit_tokens":4}),
+                (0, 3),
+            ),
+            (
+                json!({"input_tokens":10,"output_tokens":2,"total_tokens":15,"cache_read_input_tokens":3}),
+                (10, 3),
+            ),
+            (
+                json!({"cachedMissTokens":7,"outputTokens":2,"totalTokens":9,"cacheTokens":3}),
+                (7, 3),
+            ),
+            (
+                json!({"outputTokens":2,"totalTokens":2,"cacheTokens":3}),
+                (0, 3),
+            ),
+        ] {
+            let usage: CodeBuddyUsage = serde_json::from_value(usage).unwrap();
+            let (tokens, _) = usage.to_breakdown().unwrap().unwrap();
+            assert_eq!((tokens.input, tokens.cache_read), expected);
+        }
+        for invalid in [
+            json!({"totalTokens":-1}),
+            json!({"total_tokens":-1}),
+            json!({"input_tokens":i64::MAX,"output_tokens":1,"total_tokens":0,"cached_tokens":1}),
+        ] {
+            let usage: CodeBuddyUsage = serde_json::from_value(invalid).unwrap();
+            assert!(usage.to_breakdown().is_err());
+        }
+    }
 
     fn utc_calendar() -> CalendarContext {
         CalendarContext::explicit("UTC").expect("UTC is a valid IANA timezone")

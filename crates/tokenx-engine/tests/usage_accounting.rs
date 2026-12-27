@@ -45,6 +45,82 @@ fn acquire_range(
 }
 
 #[test]
+fn codebuddy_normalizes_inclusive_cache_hits_before_caching_and_pricing() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join(".codebuddy/projects/probe/session.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let rows = [("a", 3, 4), ("b", 10, 3)].map(|(id, input, hits)| {
+        json!({"type":"message","role":"assistant","timestamp":1780000000100_i64,
+            "sessionId":"session","providerData":{"model":"probe","messageId":id},
+            "message":{"usage":{"input_tokens":input,"output_tokens":2,
+                "total_tokens":input+2,"cache_read_input_tokens":hits}}})
+        .to_string()
+    });
+    std::fs::write(path, rows.join("\n")).unwrap();
+    let selection = ClientSelection::new([ClientId::CodeBuddy]).unwrap();
+    for rate in [1.0, 2.0] {
+        let generation = acquire(
+            home.path(),
+            ClientId::CodeBuddy,
+            "probe",
+            ModelPricing {
+                input_cost_per_token: Some(0.0),
+                output_cost_per_token: Some(0.0),
+                cache_read_input_token_cost: Some(rate),
+                ..Default::default()
+            },
+        );
+        let report = generation
+            .project_models(&selection, GroupBy::Model)
+            .unwrap();
+        let tokens = &report.models[0].tokens;
+        assert_eq!((tokens.input, tokens.cache_read, tokens.output), (7, 6, 4));
+        assert_eq!(report.total_tokens, 17);
+        assert_eq!(report.total_cost, 6.0 * rate);
+        assert_eq!(generation.health().rejected_records(), 0);
+    }
+}
+
+#[test]
+fn amp_pricing_errors_cannot_promote_a_superseded_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".local/share/amp/threads");
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, input) in [("old", 1), ("new", 2)] {
+        let path = root.join(format!("T-{name}.json"));
+        let event =
+            json!({"timestamp":"2026-10-18T00:00:00Z","model":"probe","tokens":{"input":input}});
+        std::fs::write(
+            &path,
+            json!({"id":"shared","usageLedger":{"events":[event]}}).to_string(),
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(input))
+            .unwrap();
+    }
+    for (rate, tokens, rejected) in [(f64::MAX, 0, 1), (1.0, 2, 0)] {
+        let generation = acquire(
+            home.path(),
+            ClientId::Amp,
+            "probe",
+            ModelPricing {
+                input_cost_per_token: Some(rate),
+                ..Default::default()
+            },
+        );
+        let report = generation
+            .project_models(&ClientSelection::all(generation.universe()), GroupBy::Model)
+            .unwrap();
+        assert_eq!(report.total_tokens, tokens);
+        assert_eq!(generation.health().rejected_records(), rejected);
+    }
+}
+
+#[test]
 fn qwen_subset_accounting_survives_cached_inputs_and_generation_roundtrip() {
     let home = tempfile::tempdir().unwrap();
     let input = home.path().join(".qwen/projects/probe/chats/session.jsonl");

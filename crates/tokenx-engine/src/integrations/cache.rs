@@ -409,11 +409,23 @@ pub(crate) fn fold_units_with_filter<F>(
     parsed: Vec<ParsedUnit>,
     ctx: &mut FoldContext<'_>,
     sink: &mut BoundUsageSink<'_>,
-    mut filter: F,
+    filter: F,
 ) -> Result<(), InputPipelineError>
 where
     F: FnMut(&DiscoveredInput, Vec<UsageRecord>) -> Vec<UsageRecord>,
 {
+    fold_selected_units(parsed, ctx, sink, |_| true, filter)
+}
+
+/// Select whole snapshots after source validation and shard publication. A
+/// runtime pricing error must never promote an older snapshot to authority.
+pub(super) fn fold_selected_units(
+    parsed: Vec<ParsedUnit>,
+    ctx: &mut FoldContext<'_>,
+    sink: &mut BoundUsageSink<'_>,
+    mut select: impl FnMut(&[UsageRecord]) -> bool,
+    mut filter: impl FnMut(&DiscoveredInput, Vec<UsageRecord>) -> Vec<UsageRecord>,
+) -> Result<(), InputPipelineError> {
     for parsed_unit in parsed {
         let ResolvedUnit {
             unit,
@@ -431,13 +443,14 @@ where
         let cache_write =
             cache_write.map(|plan| Box::new(plan.with_rejections(rejections.clone())));
         let cache_write_outcome = write_cache(cache_write, ctx, &messages);
-        rejections.merge(&crate::finalization::price_source_eligible_messages(
-            &mut messages,
-            ctx.pricing,
-            &ctx.model_mappings,
-        ));
-        let messages = filter(&unit, messages);
-        rejections.merge(&emit_messages(messages, sink));
+        if select(&messages) {
+            rejections.merge(&crate::finalization::price_source_eligible_messages(
+                &mut messages,
+                ctx.pricing,
+                &ctx.model_mappings,
+            ));
+            rejections.merge(&emit_messages(filter(&unit, messages), sink));
+        }
         ctx.record_health(unit.path.clone(), status, rejections);
 
         if cache_write_outcome == CacheWriteOutcome::NotPlanned && invalidate_cache {
@@ -1454,7 +1467,7 @@ mod tests {
             .prepare_snapshot()
             .unwrap();
         let policy = unit.input_policy();
-        let original_modified_ms = unit.snapshot().primary_modified_ms();
+        let original_modified_ns = unit.snapshot().primary_modified_ns();
         let original_stamp = policy.stamp().unwrap();
         let fingerprint = policy
             .fingerprint_from_stamp(original_stamp.clone())
@@ -1483,8 +1496,8 @@ mod tests {
             original_stamp.primary_size()
         );
         assert_eq!(
-            policy.snapshot().unwrap().primary_modified_ms(),
-            original_modified_ms
+            policy.snapshot().unwrap().primary_modified_ns(),
+            original_modified_ns
         );
         assert_ne!(replacement_stamp, original_stamp);
         input_record_cache::reset_input_read_stats(&path);

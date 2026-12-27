@@ -1104,7 +1104,10 @@ model = "claude-sonnet-4"
                 crate::integrations::grok::HOST.decoder.version(),
                 DecoderId::Grok,
             ),
-            (AMP_ADAPTER.decoder.version(), DecoderId::Amp),
+            (
+                crate::integrations::amp::FILES.decoder.version(),
+                DecoderId::Amp,
+            ),
             (DROID_ADAPTER.decoder.version(), DecoderId::Droid),
             (KIMI_ADAPTER.decoder.version(), DecoderId::Kimi),
             (QWEN_ADAPTER.decoder.version(), DecoderId::Qwen),

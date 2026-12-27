@@ -279,13 +279,9 @@ impl InputSnapshot {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn primary_modified_ms(&self) -> Option<i64> {
+    pub(crate) fn primary_modified_ns(&self) -> Option<u64> {
         match self.files.first() {
-            Some(InputFileSnapshot::Present { modified_ns, .. }) => Some(
-                i64::try_from(modified_ns / 1_000_000)
-                    .expect("input mtime milliseconds exceed i64"),
-            ),
+            Some(InputFileSnapshot::Present { modified_ns, .. }) => Some(*modified_ns),
             _ => None,
         }
     }

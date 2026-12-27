@@ -74,6 +74,69 @@ fn acquire(home: &Path, scanner: ScannerSettings, clients: &[ClientId]) -> Gener
 }
 
 #[test]
+fn amp_mirrors_count_the_newest_usage_snapshot_once_across_batches() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let home = tempfile::tempdir().unwrap();
+    let local = home.path().join(".local/share/amp/threads/T-shared.json");
+    let remote = home.path().join("remote");
+    let copy = remote.join("T-shared.json");
+    let settings = ScannerSettings {
+        extra_scan_paths: BTreeMap::from([(ClientId::Amp, vec![remote.clone()])]),
+        machine_labels: BTreeMap::from([(remote, "server".into())]),
+        ..Default::default()
+    };
+    let snapshot = |path: &Path, id: &str, count: usize, time| {
+        let event =
+            json!({"timestamp":"2026-10-18T00:00:00Z","model":"gpt-5","tokens":{"input":10}});
+        write(
+            path,
+            &[json!({"id":id,"usageLedger":{"events":vec![event;count]}})],
+        );
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(time))
+            .unwrap();
+    };
+    // Force distinct miss batches. The older local copy sorts first by path.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let scan = || {
+        let generation = pool.install(|| acquire(home.path(), settings.clone(), &[ClientId::Amp]));
+        let report = generation
+            .project_models(
+                &ClientSelection::new([ClientId::Amp]).unwrap(),
+                GroupBy::MachineModel,
+            )
+            .unwrap();
+        (report, generation.health().failed_inputs())
+    };
+    snapshot(&local, "shared", 1, 100);
+    snapshot(&copy, "shared", 2, 200);
+    for _ in 0..2 {
+        let (report, failures) = scan();
+        assert_eq!(failures, 0);
+        assert_eq!(report.total_tokens, 20);
+        assert_eq!(report.total_cost, 20.0);
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(report.models[0].machine.as_deref(), Some("server"));
+    }
+    snapshot(&local, "shared", 2, 200);
+    let (report, _) = scan();
+    assert_eq!(report.total_tokens, 20);
+    assert_eq!(report.models[0].machine.as_deref(), Some("local"));
+    snapshot(&copy, "other", 1, 300);
+    assert_eq!(scan().0.total_tokens, 30);
+    std::fs::write(copy, "{").unwrap();
+    let (report, failures) = scan();
+    assert_eq!((report.total_tokens, failures), (20, 1));
+}
+
+#[test]
 fn machine_and_price_projections_survive_cache_roundtrip_relabeling_and_missing_inputs() {
     let home = tempfile::tempdir().unwrap();
     let remote = home.path().join("remote");
