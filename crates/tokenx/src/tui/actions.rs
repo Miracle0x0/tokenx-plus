@@ -16,6 +16,7 @@ pub(crate) enum Action {
     OpenDetails,
     Back,
     ToggleView,
+    ToggleOverviewScale,
     Clients,
     GroupBy,
     Theme,
@@ -209,7 +210,7 @@ fn view_actions(app: &TuiModel, state: &PageStates) -> Vec<Action> {
             .into_iter()
             .collect(),
         Tab::Stats if app.selected_graph_cell.is_some() => vec![Action::Back, Action::ToggleView],
-        Tab::Overview => vec![Action::ToggleView],
+        Tab::Overview => vec![Action::ToggleView, Action::ToggleOverviewScale],
         Tab::Stats => vec![Action::ToggleView],
         Tab::Subscription | Tab::Agents => Vec::new(),
     }

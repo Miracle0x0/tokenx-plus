@@ -1,4 +1,4 @@
-//! Chromeless stacked bar chart for the Overview "Token per Day" panel.
+//! Stacked bar chart for the daily and hourly Overview views.
 //!
 //! Rendering contract (implemented in this module):
 //! - Recorded bars and missing dates share the whole-cell width chosen by the
@@ -103,11 +103,15 @@ pub fn render_stacked_bar_chart(
     };
     let chart_height = area.height.saturating_sub(2) as usize;
 
-    let max_value = data
-        .iter()
-        .map(|d| d.total as f64)
-        .fold(0.0_f64, |a, b| a.max(b))
-        .max(1.0);
+    let scale = |tokens: u64| {
+        if app.settings.overview_log_scale {
+            (tokens as f64).ln_1p()
+        } else {
+            tokens as f64
+        }
+    };
+    let peak = data.iter().map(|bar| bar.total).max().unwrap();
+    let scaled_peak = scale(peak);
 
     let buf = frame.buffer_mut();
 
@@ -122,35 +126,34 @@ pub fn render_stacked_bar_chart(
         }
     }
 
-    // Render bars row by row (from top to bottom visually, which is high values to low)
-    for row_from_bottom in (0..chart_height).rev() {
-        let row_index = chart_height - 1 - row_from_bottom;
-        let y = area.y + row_index as u16;
+    for (bar, &offset) in data.iter().zip(&layout.offsets) {
+        if offset >= area.width as usize {
+            break;
+        }
+        if bar.total == 0 || bar.models.is_empty() {
+            continue;
+        }
 
-        // Render each bar
-        for (bar_data, &offset) in data.iter().zip(&layout.offsets) {
-            let row_threshold = ((row_from_bottom + 1) as f64 / chart_height as f64) * max_value;
-            let prev_threshold = (row_from_bottom as f64 / chart_height as f64) * max_value;
-            let threshold_diff = row_threshold - prev_threshold;
+        // Scale only the total. Map each row back to this bar's raw token
+        // range so the model colors keep their original proportions.
+        let total = scale(bar.total);
+        let tokens_per_unit = bar.total as f64 / total;
+        let mut models: Vec<_> = bar.models.iter().collect();
+        models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
 
-            let total = bar_data.total as f64;
-
-            // Get the character and color for this cell using stacked model logic
-            let (ch, fg_color) = get_stacked_bar_content(
-                bar_data,
-                total,
-                row_threshold,
-                prev_threshold,
-                threshold_diff,
-                app.theme.text.secondary,
-                app.theme.visualization.chart_highlight,
-            );
+        for row in 0..chart_height {
+            let start = (row as f64 / chart_height as f64) * scaled_peak;
+            if start >= total {
+                break;
+            }
+            let end = ((row + 1) as f64 / chart_height as f64) * scaled_peak;
+            let color = stacked_bar_color(&models, start * tokens_per_unit, end * tokens_per_unit);
+            let fill = (total - start) / (end - start);
+            let ch = BLOCKS[(fill * 8.0).floor().clamp(1.0, 8.0) as usize];
+            let y = area.y + (chart_height - 1 - row) as u16;
 
             for x in offset..(offset + layout.bar_width).min(area.width as usize) {
-                // Leave empty cells untouched so the gridline shows through.
-                if ch != ' ' {
-                    buf[(area.x + x as u16, y)].set_char(ch).set_fg(fg_color);
-                }
+                buf[(area.x + x as u16, y)].set_char(ch).set_fg(color);
             }
         }
     }
@@ -166,11 +169,8 @@ pub fn render_stacked_bar_chart(
     // Compact summary markers on the top bar row; drawn after the
     // bars with an explicit background so it reads over any bar beneath it.
     if chart_height > 0 {
-        let peak_label = rust_i18n::t!(
-            "tui.ui.bar_chart.peak",
-            max = compact_tokens(max_value as u64)
-        )
-        .into_owned();
+        let peak_label =
+            rust_i18n::t!("tui.ui.bar_chart.peak", max = compact_tokens(peak)).into_owned();
         let peak_width = width_u16(peak_label.as_str());
         if area.width >= peak_width + 2 {
             let peak_x = area.x + area.width - peak_width;
@@ -311,39 +311,12 @@ fn compact_tokens(tokens: u64) -> String {
     formatted
 }
 
-fn get_stacked_bar_content(
-    bar_data: &StackedBarData,
-    total: f64,
-    row_threshold: f64,
-    prev_threshold: f64,
-    threshold_diff: f64,
-    muted_color: Color,
-    fallback_color: Color,
-) -> (char, Color) {
-    if total <= prev_threshold {
-        return (' ', muted_color);
-    }
-
-    if bar_data.models.is_empty() {
-        return (' ', muted_color);
-    }
-
-    // Note: Sorting happens per cell render. If performance becomes an issue,
-    // consider pre-sorting the model list before calling this function.
-    let mut sorted_models: Vec<&ModelSegment> = bar_data.models.iter().collect();
-    sorted_models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
-
-    let row_start = prev_threshold;
-    let row_end = row_threshold;
-
+fn stacked_bar_color(models: &[&ModelSegment], row_start: f64, row_end: f64) -> Color {
     let mut current_height: f64 = 0.0;
     let mut max_overlap: f64 = 0.0;
-    let mut best_color = sorted_models
-        .first()
-        .map(|m| m.color)
-        .unwrap_or(fallback_color);
+    let mut best_color = models[0].color;
 
-    for model in &sorted_models {
+    for model in models {
         let m_start = current_height;
         let m_end = current_height + model.tokens as f64;
         current_height += model.tokens as f64;
@@ -358,17 +331,7 @@ fn get_stacked_bar_content(
         }
     }
 
-    if total >= row_threshold {
-        return (BLOCKS[8], best_color);
-    }
-
-    let ratio = if threshold_diff > 0.0 {
-        (total - prev_threshold) / threshold_diff
-    } else {
-        1.0
-    };
-    let block_index = (ratio * 8.0).floor().clamp(1.0, 8.0) as usize;
-    (BLOCKS[block_index], best_color)
+    best_color
 }
 
 #[cfg(test)]
@@ -425,6 +388,46 @@ mod tests {
         (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect()
+    }
+
+    #[test]
+    fn log_scale_lifts_small_bars_and_keeps_raw_model_shares() {
+        let mut app = make_app(120);
+        let mut small = bar("1/6", 255);
+        small.models[0].tokens = 195;
+        small.models.push(ModelSegment {
+            model_id: "a".to_string(),
+            tokens: 60,
+            color: Color::Blue,
+        });
+        let data = [bar("1/5", 0), small, bar("1/7", 32_767)];
+        let area = Rect::new(0, 0, 3, 10);
+        let linear = render_chart(&app, area, &data, 3, 10);
+        assert_eq!(row_string(&linear, 7), " ▁█");
+        assert_eq!(row_string(&linear, 6), "  █");
+
+        app.settings.overview_log_scale = true;
+        let log = render_chart(&app, area, &data, 3, 10);
+        // ln(256) / ln(32768) fills 8/15 of the eight rows.
+        assert_eq!(row_string(&log, 2), "  █");
+        assert_eq!(row_string(&log, 3), " ▂█");
+        assert_eq!(row_string(&log, 4), "┄██");
+        assert_eq!(row_string(&log, 7), " ██");
+        assert_eq!(log[(1, 7)].fg, Color::Blue);
+        for y in 3..=6 {
+            assert_eq!(log[(1, y)].fg, Color::Green);
+        }
+    }
+
+    #[test]
+    fn log_scale_leaves_zero_usage_empty_and_reports_the_actual_peak() {
+        let mut app = make_app(120);
+        app.settings.overview_log_scale = true;
+        let area = Rect::new(0, 0, 12, 8);
+        let buf = render_chart(&app, area, &[bar("1/5", 0)], 12, 8);
+        assert!(row_string(&buf, 0).ends_with("peak 0"));
+        assert_eq!(row_string(&buf, 3), "┄".repeat(12));
+        assert_eq!(row_string(&buf, 5), " ".repeat(12));
     }
 
     #[test]
@@ -530,7 +533,8 @@ mod tests {
 
     #[test]
     fn summary_labels_mirror_each_other_at_the_centered_chart_edges() {
-        let app = make_app(120);
+        let mut app = make_app(120);
+        app.settings.overview_log_scale = true;
         let data = vec![bar("1/5", 38_200_000_000), bar("1/6", 100)];
         // Two 15-column bars leave one unused column on either side.
         let area = Rect::new(2, 1, 32, 8);

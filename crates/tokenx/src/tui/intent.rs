@@ -21,6 +21,7 @@ pub(crate) enum Intent {
     OpenDetails,
     Back,
     ToggleView,
+    ToggleOverviewScale,
     Clients,
     GroupBy,
     Theme,
@@ -68,6 +69,9 @@ impl Intent {
             KeyCode::Enter => Some(Self::OpenDetails),
             KeyCode::Esc | KeyCode::Backspace => Some(Self::Back),
             KeyCode::Char('h') if tab == Tab::Overview => Some(Self::ToggleView),
+            KeyCode::Char('l') if tab == Tab::Overview && key.modifiers == KeyModifiers::NONE => {
+                Some(Self::ToggleOverviewScale)
+            }
             KeyCode::Char('v') if matches!(tab, Tab::Daily | Tab::Hourly | Tab::Stats) => {
                 Some(Self::ToggleView)
             }
@@ -101,6 +105,7 @@ impl Intent {
             Self::OpenDetails => Some(Action::OpenDetails),
             Self::Back => Some(Action::Back),
             Self::ToggleView => Some(Action::ToggleView),
+            Self::ToggleOverviewScale => Some(Action::ToggleOverviewScale),
             Self::Clients => Some(Action::Clients),
             Self::GroupBy => Some(Action::GroupBy),
             Self::Theme => Some(Action::Theme),
@@ -140,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn uppercase_l_is_the_only_language_shortcut() {
+    fn plain_l_toggles_only_the_overview_scale_and_shift_l_changes_language() {
         let uppercase = KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT);
         let lowercase = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
 
@@ -148,7 +153,18 @@ mod tests {
             Intent::from_key(Tab::Overview, uppercase),
             Some(Intent::Language)
         );
-        assert_eq!(Intent::from_key(Tab::Overview, lowercase), None);
+        assert_eq!(
+            Intent::from_key(Tab::Overview, lowercase),
+            Some(Intent::ToggleOverviewScale)
+        );
+        assert_eq!(Intent::from_key(Tab::Daily, lowercase), None);
+        assert_eq!(
+            Intent::from_key(
+                Tab::Overview,
+                KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)
+            ),
+            None
+        );
         assert_eq!(Intent::Language.action(), Some(Action::Language));
     }
 

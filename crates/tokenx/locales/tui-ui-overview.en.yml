@@ -2,7 +2,9 @@ tui:
   ui:
     overview:
       chart_title: " Token per Day "
+      chart_title_hourly: " Token per Hour "
       chart_title_narrow: " Token "
+      chart_title_log: " %{title} · log scale "
       snapshot_title: " Snapshot "
       section_fun: "Fun"
       section_core: "Core"

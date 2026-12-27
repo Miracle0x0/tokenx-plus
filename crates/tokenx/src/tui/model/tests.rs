@@ -1841,7 +1841,48 @@ fn test_overview_scroll_keeps_rendered_capacity_after_resize() {
     assert_eq!(app.scroll_offset(), 24);
 }
 
-// ── handle_key_event: theme ─────────────────────────────────────
+// ── handle_key_event: display settings ──────────────────────────
+
+#[test]
+fn overview_scale_persists_across_granularities_without_refreshing() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ProductPaths::at(temp.path());
+    let mut app = TuiModel::new_for_test_with_settings_and_paths(
+        config_with_theme(None),
+        Settings::default(),
+        paths.clone(),
+    )
+    .unwrap();
+    app.install_generation_fixture(model_detail_accumulator(), Vec::new(), Default::default());
+    let mut frame = crate::tui::TuiFrame::new(app);
+    let mut terminal = Terminal::new(TestBackend::new(180, 30)).unwrap();
+    let mut screen = |frame: &mut crate::tui::TuiFrame| -> String {
+        terminal
+            .draw(|f| frame.render(f))
+            .unwrap()
+            .buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    };
+
+    assert!(screen(&mut frame).contains("[l:log]"));
+    frame.handle_key(key(KeyCode::Char('l')));
+    assert!(Settings::load(&paths).unwrap().overview_log_scale);
+    let daily = screen(&mut frame);
+    assert!(daily.contains("Token per Day · log scale"));
+    assert!(daily.contains("[l:linear]"));
+    frame.handle_key(key(KeyCode::Char('h')));
+    assert!(screen(&mut frame).contains("Token per Hour · log scale"));
+    frame.handle_key(key(KeyCode::Char('l')));
+    assert!(!Settings::load(&paths).unwrap().overview_log_scale);
+    assert!(!screen(&mut frame).contains("· log scale"));
+    assert!(frame.model_mut().take_refresh_requests().is_empty());
+    assert!(frame.model_mut().take_refresh_controls().is_empty());
+}
 
 #[test]
 fn theme_transition_queues_persistence_without_writing_during_transition() {

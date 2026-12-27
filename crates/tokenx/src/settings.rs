@@ -155,6 +155,8 @@ pub struct Settings {
     #[serde(default = "default_color_palette")]
     pub color_palette: ThemeName,
     #[serde(default)]
+    pub overview_log_scale: bool,
+    #[serde(default)]
     pub auto_refresh_enabled: bool,
     #[serde(default = "default_auto_refresh_ms")]
     pub auto_refresh_ms: u64,
@@ -225,6 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             color_palette: default_color_palette(),
+            overview_log_scale: false,
             auto_refresh_enabled: false,
             auto_refresh_ms: DEFAULT_AUTO_REFRESH_MS,
             scanner: ScannerSettings::default(),
@@ -410,6 +413,19 @@ mod tests {
 
     fn load_test_path(path: &Path) -> std::result::Result<Settings, SettingsLoadError> {
         Settings::load_from_path(path)
+    }
+
+    #[test]
+    fn overview_log_scale_is_opt_in_and_requires_a_boolean() {
+        assert!(!Settings::default().overview_log_scale);
+        assert!(
+            !serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .overview_log_scale
+        );
+        let settings: Settings = serde_json::from_str(r#"{"overviewLogScale":true}"#).unwrap();
+        assert!(settings.overview_log_scale);
+        assert!(serde_json::from_str::<Settings>(r#"{"overviewLogScale":"true"}"#).is_err());
     }
 
     #[test]

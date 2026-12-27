@@ -65,6 +65,8 @@ tui:
       toggle:
         hourly: "hourly"
         daily: "daily"
+        linear: "linear"
+        log: "log"
         view: "view"
         profile: "profile"
         table: "table"

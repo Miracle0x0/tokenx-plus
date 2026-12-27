@@ -1023,6 +1023,14 @@ pub(super) fn action_help_row_line(
                 "esc".to_string(),
             ),
             Action::ToggleView => toggle_action_labels(app, state, toggle_target.clone()),
+            Action::ToggleOverviewScale => {
+                let target = if app.settings.overview_log_scale {
+                    rust_i18n::t!("tui.ui.footer.toggle.linear")
+                } else {
+                    rust_i18n::t!("tui.ui.footer.toggle.log")
+                };
+                (format!("[l:{target}]"), "l".to_string())
+            }
             Action::Clients => (
                 rust_i18n::t!("tui.ui.footer.help.clients").into_owned(),
                 "[s]".to_string(),
@@ -1128,9 +1136,11 @@ fn action_style(app: &TuiModel, action: Action) -> Style {
         | Action::PricingSources
         | Action::Language => app.theme.chrome.focus,
         Action::ToggleAutoRefresh if app.auto_refresh_enabled() => app.theme.status.success,
-        Action::OpenDetails | Action::Back | Action::ToggleView | Action::RefreshLocal => {
-            app.theme.chrome.focus
-        }
+        Action::OpenDetails
+        | Action::Back
+        | Action::ToggleView
+        | Action::ToggleOverviewScale
+        | Action::RefreshLocal => app.theme.chrome.focus,
         Action::Scroll
         | Action::PreviousTab
         | Action::NextTab

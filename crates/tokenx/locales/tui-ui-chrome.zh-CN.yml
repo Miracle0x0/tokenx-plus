@@ -65,6 +65,8 @@ tui:
       toggle:
         hourly: "小时"
         daily: "天"
+        linear: "线性"
+        log: "对数"
         view: "视图"
         profile: "概览"
         table: "表格"

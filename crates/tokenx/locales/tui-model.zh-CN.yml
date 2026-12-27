@@ -86,6 +86,8 @@ tui:
       sorted_by: "已按 %{field} %{direction} 排序"
       theme: "主题：%{theme}"
       language: "语言：%{language}"
+      overview_log_scale: "概览已切换为对数纵轴"
+      overview_linear_scale: "概览已切换为线性纵轴"
       clients_unavailable_loading: "本地数据加载完成前，客户端过滤不可用"
       group_by_unavailable_loading: "本地数据加载完成前，分组依据不可用"
       model_details_unavailable_loading: "本地数据加载完成前，模型详情不可用"

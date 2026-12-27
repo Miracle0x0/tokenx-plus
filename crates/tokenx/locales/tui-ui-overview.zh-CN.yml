@@ -2,7 +2,9 @@ tui:
   ui:
     overview:
       chart_title: " 每日词元用量 "
+      chart_title_hourly: " 每小时词元用量 "
       chart_title_narrow: " 词元 "
+      chart_title_log: " %{title} · 对数纵轴 "
       snapshot_title: " 概览 "
       section_fun: "趣事"
       section_core: "核心"

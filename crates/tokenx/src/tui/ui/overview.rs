@@ -63,8 +63,15 @@ pub(crate) fn render(
 
     let title = if app.is_very_narrow() {
         rust_i18n::t!("tui.ui.overview.chart_title_narrow")
+    } else if state.overview_granularity() == ChartGranularity::Hourly {
+        rust_i18n::t!("tui.ui.overview.chart_title_hourly")
     } else {
         rust_i18n::t!("tui.ui.overview.chart_title")
+    };
+    let title = if app.settings.overview_log_scale {
+        rust_i18n::t!("tui.ui.overview.chart_title_log", title = title.trim())
+    } else {
+        title
     };
     let block = Block::default()
         .borders(Borders::ALL)

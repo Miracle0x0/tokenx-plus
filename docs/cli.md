@@ -61,6 +61,14 @@ tokenx tui --no-spinner
 `--no-spinner` replaces the loading spinner and pond animation with a static
 loading message.
 
+On Overview, press `h` to switch between daily and hourly usage. Press lowercase
+`l` to switch between linear and logarithmic bar heights. Tokenx saves the
+scale for both views in [`overviewLogScale`](configuration.md#settings).
+Linear is the default. Log scale uses `ln(1 + tokens)` to make smaller bars
+visible alongside large peaks. Zero usage stays empty. Color segments show
+each model's share of the original total, and peak and average labels show
+the original token counts.
+
 In lists, scrollable views, and the Group By picker, press `j` to move down
 or `k` to move up. The arrow keys work as usual. In the Clients picker,
 typing `j` or `k` filters client names.

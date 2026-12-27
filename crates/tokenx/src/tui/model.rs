@@ -1380,6 +1380,15 @@ impl TuiModel {
             Intent::Theme => self.cycle_theme(),
             Intent::PricingSources => self.open_pricing_source_order_picker(),
             Intent::Language => self.cycle_language(),
+            Intent::ToggleOverviewScale => {
+                self.settings.overview_log_scale = !self.settings.overview_log_scale;
+                let message = if self.settings.overview_log_scale {
+                    rust_i18n::t!("tui.model.status.overview_log_scale")
+                } else {
+                    rust_i18n::t!("tui.model.status.overview_linear_scale")
+                };
+                self.queue_settings_persistence(message.into_owned());
+            }
             Intent::RefreshLocal if self.current_tab != Tab::Subscription => {
                 self.refresh_requests.push_back(RefreshRequest::Manual);
                 let msg = if self.is_background_loading() {
