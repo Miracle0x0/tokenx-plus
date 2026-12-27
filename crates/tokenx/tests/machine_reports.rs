@@ -58,10 +58,12 @@ fn machine_grouping_and_price_origins_are_visible_in_cli_json_and_tables() {
         } else {
             json!({})
         };
-        write(
-            &config.join(format!("cache/pricing-{catalog}.json")),
-            &json!({"version":5,"data":data}).to_string(),
-        );
+        tokenx_engine::pricing::cache::save_cache(
+            &config.join("cache"),
+            &format!("pricing-{catalog}.json"),
+            &data,
+        )
+        .unwrap();
     }
     for _ in 0..2 {
         let parsed: Value =

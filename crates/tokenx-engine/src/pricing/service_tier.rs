@@ -46,6 +46,7 @@ pub(super) fn effective_service_tier<'a>(
     tier: Option<&str>,
     usage: &TokenBreakdown,
     is_aggregate: bool,
+    requires_272k_tier: bool,
 ) -> Result<Cow<'a, ModelPricing>, PricingComputationError> {
     let tier = match tier {
         None | Some("default") => "default",
@@ -92,7 +93,7 @@ pub(super) fn effective_service_tier<'a>(
         }),
         _ => unreachable!("tier was normalized above"),
     };
-    // OpenAI long-context rates apply to the whole request, using inclusive
+    // Long-context rates apply to the whole request, using inclusive
     // prompt size (ordinary input plus both cache buckets), not each bucket.
     let prompt_tokens = usage
         .input
@@ -103,22 +104,15 @@ pub(super) fn effective_service_tier<'a>(
         .output
         .checked_add(usage.reasoning)
         .ok_or(PricingComputationError::OutputReasoningTokenOverflow)?;
-    let has_long_context = pricing.input_cost_per_token_above_272k_tokens.is_some()
-        || pricing.output_cost_per_token_above_272k_tokens.is_some()
-        || pricing
-            .cache_read_input_token_cost_above_272k_tokens
-            .is_some()
-        || pricing
-            .cache_creation_input_token_cost_above_272k_tokens
-            .is_some()
-        || selected.input_cost_per_token_above_272k_tokens.is_some()
-        || selected.output_cost_per_token_above_272k_tokens.is_some()
-        || selected
-            .cache_read_input_token_cost_above_272k_tokens
-            .is_some()
-        || selected
-            .cache_creation_input_token_cost_above_272k_tokens
-            .is_some();
+    let has_long_context = requires_272k_tier
+        || [pricing, selected.as_ref()].iter().any(|row| {
+            row.input_cost_per_token_above_272k_tokens.is_some()
+                || row.output_cost_per_token_above_272k_tokens.is_some()
+                || row.cache_read_input_token_cost_above_272k_tokens.is_some()
+                || row
+                    .cache_creation_input_token_cost_above_272k_tokens
+                    .is_some()
+        });
     if tier == "default" && !has_long_context {
         return Ok(Cow::Borrowed(pricing));
     }
@@ -336,7 +330,7 @@ mod tests {
     }
 
     fn cost(pricing: &ModelPricing, tier: Option<&str>, usage: &TokenBreakdown) -> f64 {
-        let selected = effective_service_tier(pricing, tier, usage, false).unwrap();
+        let selected = effective_service_tier(pricing, tier, usage, false, false).unwrap();
         compute_cost(&selected, usage).unwrap()
     }
 
@@ -371,7 +365,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            effective_service_tier(&row, None, &usage, true),
+            effective_service_tier(&row, None, &usage, true, false),
             Err(PricingComputationError::AmbiguousRequestTier { threshold: 272000 })
         ));
     }
@@ -504,7 +498,7 @@ mod tests {
         for price in [None, Some(-1.0), Some(f64::NAN)] {
             row.service_tiers.input_cost_per_token_priority = price;
             assert!(matches!(
-                effective_service_tier(&row, Some("priority"), &usage, false),
+                effective_service_tier(&row, Some("priority"), &usage, false, false),
                 Err(PricingComputationError::MissingServiceTierRate {
                     component: "input",
                     ..
@@ -515,7 +509,7 @@ mod tests {
         assert_eq!(cost(&row, Some("priority"), &usage), 0.0);
         for tier in ["auto", "unknown", ""] {
             assert!(matches!(
-                effective_service_tier(&row, Some(tier), &usage, false),
+                effective_service_tier(&row, Some(tier), &usage, false, false),
                 Err(PricingComputationError::UnsupportedServiceTier { .. })
             ));
         }
@@ -525,7 +519,7 @@ mod tests {
         };
         row.service_tiers
             .input_cost_per_token_above_272k_tokens_priority = None;
-        assert!(effective_service_tier(&row, Some("priority"), &long, false).is_err());
+        assert!(effective_service_tier(&row, Some("priority"), &long, false, false).is_err());
     }
 
     #[test]

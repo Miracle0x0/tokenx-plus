@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
+use common::prime_pricing_cache;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -9,16 +12,6 @@ use tempfile::TempDir;
 
 const LARGE_COPILOT_FIXTURE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_COPILOT_RSS_KB: u64 = 128 * 1024;
-
-fn prime_pricing_cache(home: &Path) {
-    let payload = r#"{"version":5,"data":{}}"#;
-
-    let dir = home.join(".tokenx/cache");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("pricing-litellm.json"), payload).unwrap();
-    fs::write(dir.join("pricing-openrouter.json"), payload).unwrap();
-    fs::write(dir.join("pricing-models-dev.json"), payload).unwrap();
-}
 
 fn write_large_copilot_fixture(home: &Path) {
     let otel_dir = home.join(".copilot/otel");

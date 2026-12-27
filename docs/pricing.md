@@ -124,7 +124,7 @@ from invoices and [ChatGPT credit consumption](https://learn.chatgpt.com/docs/ag
 
 ### Request-level tiers and aggregate usage
 
-For xAI rows with explicit 200k rates, ordinary input plus cache reads selects the whole-request rate at 200,000 prompt tokens. OpenAI 272k rates use ordinary input plus both cache buckets and apply strictly above 272,000 tokens. All rates come from the selected row; missing required rates exclude cost with a diagnostic.
+For xAI rows with explicit 200k rates, ordinary input plus cache reads selects the whole-request rate at 200,000 prompt tokens. OpenAI 272k rates and [eligible Kunavo models.dev rates](adr/0044-kunavo-request-pricing.md) use ordinary input plus both cache buckets and apply to the full request strictly above 272,000 tokens. All rates come from the selected row. Missing required rates exclude cost with a diagnostic.
 
 For the native Google LiteLLM rows for `gemini-3.1-pro-preview` and
 `gemini-3.1-pro-preview-customtools`, ordinary input plus cache reads **above**
@@ -322,8 +322,8 @@ Pricing data is cached under `${TOKENX_CONFIG_DIR}/cache/`:
 - `pricing-openrouter.json`
 - `pricing-models-dev.json`
 
-Pricing cache schema 5 retains declared native provider identity and
-request-tier prices in the `version` and `data` envelope; file modification time
+Pricing cache schema 6 retains declared native provider identity and
+request-tier prices in the `version` and `data` envelope. File modification time
 determines the one-hour freshness window. Older formats are refreshed.
 Identical fetched data renews only the file timestamp; changed data replaces
 the cache atomically. Deleting these files forces a fetch on the next online lookup

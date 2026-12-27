@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const CACHE_TTL_SECS: u64 = 3600;
-pub const CACHE_FORMAT_VERSION: u32 = 5;
+pub const CACHE_FORMAT_VERSION: u32 = 6;
 
 pub fn get_cache_path(cache_dir: &Path, filename: &str) -> PathBuf {
     cache_dir.join(filename)
@@ -181,7 +181,7 @@ mod tests {
             parse_cache::<serde_json::Value>(br#"{"version":1,"timestamp":1,"data":{}}"#, now)
                 .is_err()
         );
-        for version in [2, 3] {
+        for version in 2..CACHE_FORMAT_VERSION {
             let old = serde_json::to_vec(&CachedData {
                 version,
                 data: serde_json::json!({}),
@@ -190,7 +190,7 @@ mod tests {
             assert!(parse_cache::<serde_json::Value>(&old, now).is_err());
         }
         assert!(parse_cache::<serde_json::Value>(
-            br#"{"version":4,"data":{}}"#,
+            format!(r#"{{"version":{CACHE_FORMAT_VERSION},"data":{{}}}}"#).as_bytes(),
             now + Duration::from_secs(30)
         )
         .is_err());

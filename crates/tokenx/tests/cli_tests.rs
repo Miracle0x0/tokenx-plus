@@ -1,5 +1,8 @@
+mod common;
+
 use assert_cmd::cargo::cargo_bin_cmd;
 use assert_cmd::Command;
+use common::{prime_override_pricing_cache, prime_pricing_cache};
 use predicates::prelude::*;
 use rusqlite::Connection;
 use std::fs;
@@ -8,26 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 // ── Fixture helpers ────────────────────────────────────────────────────────
-
-fn prime_pricing_cache(base: &Path) {
-    let payload = r#"{"version":5,"data":{}}"#;
-
-    let dir = base.join(".tokenx/cache");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("pricing-litellm.json"), payload).unwrap();
-    fs::write(dir.join("pricing-openrouter.json"), payload).unwrap();
-    fs::write(dir.join("pricing-models-dev.json"), payload).unwrap();
-}
-
-fn prime_override_pricing_cache(config_dir: &Path) {
-    let payload = r#"{"version":5,"data":{}}"#;
-
-    let cache_dir = config_dir.join("cache");
-    fs::create_dir_all(&cache_dir).unwrap();
-    fs::write(cache_dir.join("pricing-litellm.json"), payload).unwrap();
-    fs::write(cache_dir.join("pricing-openrouter.json"), payload).unwrap();
-    fs::write(cache_dir.join("pricing-models-dev.json"), payload).unwrap();
-}
 
 fn create_opencode_sqlite_at(db_path: &Path) -> Connection {
     fs::create_dir_all(db_path.parent().unwrap()).unwrap();
@@ -751,17 +734,18 @@ fn invalid_model_mapping_file_fails_before_acquisition() {
 }
 
 fn write_pricing_cache(base: &Path, timestamp: u64) {
-    let litellm = r#"{"version":5,"data":{"gpt-4o":{"input_cost_per_token":0.0000025,"output_cost_per_token":0.00001},"claude-sonnet-4":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015}}}"#;
-    let empty = r#"{"version":5,"data":{}}"#;
+    let litellm = serde_json::json!({
+        "gpt-4o":{"input_cost_per_token":0.0000025,"output_cost_per_token":0.00001},
+        "claude-sonnet-4":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015}
+    });
     let dir = base.join(".tokenx/cache");
-    fs::create_dir_all(&dir).unwrap();
     for (name, payload) in [
         ("pricing-litellm.json", litellm),
-        ("pricing-openrouter.json", empty),
-        ("pricing-models-dev.json", empty),
+        ("pricing-openrouter.json", serde_json::json!({})),
+        ("pricing-models-dev.json", serde_json::json!({})),
     ] {
         let path = dir.join(name);
-        fs::write(&path, payload).unwrap();
+        tokenx_engine::pricing::cache::save_cache(&dir, name, &payload).unwrap();
         fs::File::options()
             .write(true)
             .open(path)

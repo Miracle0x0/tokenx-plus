@@ -529,6 +529,8 @@ impl PricingService {
             context.service_tier,
             usage,
             context.is_aggregate,
+            result.pricing_source == "Models.dev"
+                && models_dev::requires_272k_tier(&result.matched_key),
         )?;
         if let Some(provider) = &result.billing_provider {
             for (used, rate, component) in [
@@ -987,7 +989,7 @@ impl ResolvedPublicPricingCatalogs {
 
     fn fingerprint(&self) -> String {
         let mut digest = Sha256::new();
-        digest.update(b"tokenx-pricing-catalog-data-v5\0");
+        digest.update(b"tokenx-pricing-catalog-data-v6\0");
         update_catalog_digest(&mut digest, CACHED_CATALOG_FILES[0], self.litellm.as_ref());
         update_catalog_digest(
             &mut digest,
