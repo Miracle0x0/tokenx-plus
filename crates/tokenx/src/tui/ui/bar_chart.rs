@@ -10,8 +10,8 @@
 //!   chart area, without a y-axis gutter or title row.
 //! - Rows relative to the chart area: bars occupy rows `0..h-2`, row `h-2` is a
 //!   baseline of '─', row `h-1` holds the date labels.
-//! - Full cells split two family colors vertically in eighths. Partial cells
-//!   keep the panel background and divide the bar's width among families.
+//! - Each color spans the full bar width. Full rows split up to two family
+//!   colors vertically in eighths. Partial rows keep the panel background.
 //! - A single dotted gridline ('┄') crosses the vertical middle of the bar
 //!   field; it is drawn before the bars so it only shows through empty cells.
 //! - A compact `peak {max}` marker overlays the top-right of bar row 0.
@@ -167,8 +167,10 @@ pub fn render_stacked_bar_chart(
             let end = end.min(total);
             let first = bands.partition_point(|band| band.end <= start);
             let last = bands.partition_point(|band| band.start < end);
-            let row_area = Rect::new(area.x + offset as u16, y, width as u16, 1);
-            render_bar_row(buf, row_area, &bands[first..last], start, end, eighths);
+            let (ch, style) = bar_row_style(&bands[first..last], start, end, eighths);
+            for x in offset..offset + width {
+                buf[(area.x + x as u16, y)].set_char(ch).set_style(style);
+            }
         }
     }
 
@@ -337,72 +339,9 @@ impl Band {
     }
 }
 
-fn render_bar_row(
-    buf: &mut Buffer,
-    area: Rect,
-    bands: &[Band],
-    start: f64,
-    end: f64,
-    eighths: usize,
-) {
-    if let [band] = bands {
-        for x in area.x..area.right() {
-            buf[(x, area.y)]
-                .set_char(BLOCKS[eighths])
-                .set_fg(band.color);
-        }
-        return;
-    }
-
-    if eighths < 8 {
-        // One foreground per column. Largest remainder allocation keeps a
-        // substantial middle share visible even when it straddles a boundary.
-        let mut widths: Vec<_> = bands
-            .iter()
-            .map(|band| {
-                let share = band.overlap(start, end) / (end - start) * f64::from(area.width);
-                (share as u16, share.fract())
-            })
-            .collect();
-        let assigned: u16 = widths.iter().map(|(n, _)| n).sum();
-        for _ in assigned..area.width {
-            let (count, remainder) = widths
-                .iter_mut()
-                .rev()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .unwrap();
-            *count += 1;
-            *remainder = 0.0;
-        }
-        let mut x = area.x;
-        for (band, (count, _)) in bands.iter().zip(widths) {
-            for _ in 0..count {
-                buf[(x, area.y)]
-                    .set_char(BLOCKS[eighths])
-                    .set_fg(band.color);
-                x += 1;
-            }
-        }
-        return;
-    }
-
-    // Keep a horizontal boundary across the bar when two colors fit.
-    // For more colors, give each column an equal part of this row's range.
-    let step = (end - start) / f64::from(area.width);
-    for x in area.x..area.right() {
-        let (from, to) = if bands.len() == 2 {
-            (start, end)
-        } else {
-            let from = start + f64::from(x - area.x) * step;
-            (from, from + step)
-        };
-        let (ch, style) = full_bar_cell(bands, from, to);
-        buf[(x, area.y)].set_char(ch).set_style(style);
-    }
-}
-
-/// A cell has two colors. Keep the two largest overlaps in stack order.
-fn full_bar_cell(bands: &[Band], start: f64, end: f64) -> (char, Style) {
+/// Keep the largest overlaps in stack order. A partial row needs its
+/// background for empty space, leaving one color for the filled portion.
+fn bar_row_style(bands: &[Band], start: f64, end: f64, eighths: usize) -> (char, Style) {
     let mut first = (0.0, 0);
     let mut second = (0.0, 0);
     for (index, band) in bands.iter().enumerate() {
@@ -413,6 +352,9 @@ fn full_bar_cell(bands: &[Band], start: f64, end: f64) -> (char, Style) {
         } else if share > second.0 {
             second = (share, index);
         }
+    }
+    if eighths < 8 || second.0 == 0.0 {
+        return (BLOCKS[eighths], Style::default().fg(bands[first.1].color));
     }
     let ((bottom, lower), (top, upper)) = if first.1 < second.1 {
         (first, second)
@@ -515,8 +457,7 @@ mod tests {
     #[test]
     fn linear_row_boundary_excludes_the_family_ending_on_it() {
         let app = make_app(120);
-        // Ten tokens per row. Converting 10 to a share of 77 and back
-        // would include a sliver of red and split this row across columns.
+        // Ten tokens per row. Red ends exactly where the second row starts.
         let today = segmented_bar(
             "1/6",
             &[(10, Color::Red), (5, Color::Blue), (62, Color::Green)],
@@ -531,49 +472,36 @@ mod tests {
     }
 
     #[test]
-    fn crowded_full_row_shows_the_two_largest_shares_or_uses_extra_columns() {
+    fn crowded_full_row_stacks_the_two_largest_shares_across_the_entire_bar() {
         let app = make_app(120);
         let data = [segmented_bar(
             "1/6",
             &[(2, Color::Red), (3, Color::Blue), (3, Color::Green)],
         )];
-        let narrow = render_chart(&app, Rect::new(0, 0, 1, 3), &data, 1, 3);
-        let cell = &narrow[(0, 0)];
-        assert_eq!(cell.symbol(), "▄");
-        assert_eq!((cell.fg, cell.bg), (Color::Blue, Color::Green));
-
-        let wide = render_chart(&app, Rect::new(0, 0, 2, 3), &data, 2, 3);
-        assert_eq!(row_string(&wide, 0), "▄▂");
-        assert_eq!(
-            (wide[(0, 0)].fg, wide[(0, 0)].bg),
-            (Color::Red, Color::Blue)
-        );
-        assert_eq!(
-            (wide[(1, 0)].fg, wide[(1, 0)].bg),
-            (Color::Blue, Color::Green)
-        );
+        for width in [1, 2] {
+            let buf = render_chart(&app, Rect::new(0, 0, width, 3), &data, width, 3);
+            for x in 0..width {
+                let cell = &buf[(x, 0)];
+                assert_eq!(cell.symbol(), "▄");
+                assert_eq!((cell.fg, cell.bg), (Color::Blue, Color::Green));
+            }
+        }
     }
 
     #[test]
-    fn partial_rows_use_the_bar_width_without_filling_the_empty_background() {
+    fn partial_rows_use_one_color_without_filling_the_empty_background() {
         let app = make_app(120);
         let today = segmented_bar(
             "1/6",
             &[(15, Color::Red), (20, Color::Blue), (15, Color::Green)],
         );
         let data = [bar("1/5", 800), today];
-        for expected in [
-            vec![Color::Blue],
-            vec![Color::Red, Color::Blue],
-            vec![Color::Red, Color::Blue, Color::Blue, Color::Green],
-        ] {
-            let width = expected.len() as u16 * 2;
+        for width in [2, 4, 8] {
             let buf = render_chart(&app, Rect::new(0, 0, width, 10), &data, width, 10);
-            for (i, color) in expected.into_iter().enumerate() {
-                let x = width / 2 + i as u16;
+            for x in width / 2..width {
                 let cell = &buf[(x, 7)];
                 assert_eq!(cell.symbol(), "▄");
-                assert_eq!(cell.fg, color);
+                assert_eq!(cell.fg, Color::Blue);
                 assert_eq!(cell.bg, buf[(x, 6)].bg);
             }
         }
