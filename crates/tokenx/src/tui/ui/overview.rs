@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use super::bar_chart::{render_stacked_bar_chart, ModelSegment, StackedBarData};
+use super::bar_chart::{render_stacked_bar_chart, BarSegment, StackedBarData};
 use super::empty_state;
 use crate::date_display::format_numeric_month_day;
 use crate::terminal_text::{truncate_with_ellipsis, width};
 use crate::tui::actions::ActionSet;
 use crate::tui::model::{ChartGranularity, TuiModel};
+use crate::tui::model_family::ModelFamily;
 use crate::tui::page_state::PageStates;
 use crate::tui::presentation::EmptySubject;
 use crate::tui::render_artifacts::RenderArtifacts;
@@ -139,6 +140,35 @@ fn collect_overview_data(app: &TuiModel) -> OverviewData {
     overview
 }
 
+/// A family has one color. Keep it at the position of its first model in
+/// lexicographic order, even when other families sort between its models.
+fn family_segments<'a>(
+    app: &TuiModel,
+    models: impl Iterator<Item = (&'a str, u64)>,
+) -> Vec<BarSegment> {
+    let mut families = BTreeMap::new();
+    for (id, tokens) in models {
+        if tokens == 0 {
+            continue;
+        }
+        let family = ModelFamily::from_model_id(id);
+        let (first_id, total) = families.entry(family).or_insert((id, 0_u64));
+        *first_id = (*first_id).min(id);
+        *total = total
+            .checked_add(tokens)
+            .expect("overview family token total exceeds u64::MAX");
+    }
+    let mut ordered: Vec<_> = families.into_iter().collect();
+    ordered.sort_unstable_by_key(|&(_, (first_id, _))| first_id);
+    ordered
+        .into_iter()
+        .map(|(family, (_, tokens))| BarSegment {
+            tokens,
+            color: app.family_color(family),
+        })
+        .collect()
+}
+
 fn render_chart(frame: &mut Frame, app: &TuiModel, granularity: ChartGranularity, area: Rect) {
     if area.is_empty() {
         return;
@@ -155,33 +185,20 @@ fn render_chart(frame: &mut Frame, app: &TuiModel, granularity: ChartGranularity
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
-                .map(|hour| {
-                    let mut models = BTreeMap::<String, ModelAggregate>::new();
-                    for model in &hour.models {
-                        let entry = models.entry(model.model_id.to_string()).or_default();
-                        entry.tokens = entry
-                            .tokens
-                            .checked_add(model.tokens.total())
-                            .expect("overview hourly chart token total exceeds u64::MAX");
-                    }
-
-                    StackedBarData {
-                        date: format!(
-                            "{} {}",
-                            format_numeric_month_day(hour.datetime.date()),
-                            hour.datetime.strftime("%H:%M")
-                        ),
-                        empty_days_before: 0,
-                        models: models
-                            .into_iter()
-                            .map(|(model, aggregate)| ModelSegment {
-                                color: app.model_color(&model),
-                                model_id: model,
-                                tokens: aggregate.tokens,
-                            })
-                            .collect(),
-                        total: hour.tokens.total(),
-                    }
+                .map(|hour| StackedBarData {
+                    date: format!(
+                        "{} {}",
+                        format_numeric_month_day(hour.datetime.date()),
+                        hour.datetime.strftime("%H:%M")
+                    ),
+                    empty_days_before: 0,
+                    segments: family_segments(
+                        app,
+                        hour.models
+                            .iter()
+                            .map(|model| (model.model_id.as_ref(), model.tokens.total())),
+                    ),
+                    total: hour.tokens.total(),
                 })
                 .collect();
             let bar_width = (area.width as usize / bars.len().max(1)).max(1);
@@ -235,7 +252,7 @@ fn daily_chart_data(app: &TuiModel, available_width: u16) -> OverviewChart {
         bars.push(StackedBarData {
             date: format_numeric_month_day(first_date),
             empty_days_before: 0,
-            models: Vec::new(),
+            segments: Vec::new(),
             total: 0,
         });
         previous_date = Some(first_date);
@@ -247,28 +264,16 @@ fn daily_chart_data(app: &TuiModel, available_width: u16) -> OverviewChart {
                 .expect("overview daily dates must be strictly increasing")
         });
         previous_date = Some(day.date);
-        let mut models = BTreeMap::<String, ModelAggregate>::new();
-        for client in day.client_breakdown.values() {
-            for model in &client.models {
-                let entry = models.entry(model.model_id.to_string()).or_default();
-                entry.tokens = entry
-                    .tokens
-                    .checked_add(model.tokens.total())
-                    .expect("overview chart token total exceeds u64::MAX");
-            }
-        }
+        let models = day
+            .client_breakdown
+            .values()
+            .flat_map(|client| &client.models)
+            .map(|model| (model.model_id.as_ref(), model.tokens.total()));
 
         bars.push(StackedBarData {
             date: format_numeric_month_day(day.date),
             empty_days_before,
-            models: models
-                .into_iter()
-                .map(|(model, aggregate)| ModelSegment {
-                    color: app.model_color(&model),
-                    model_id: model,
-                    tokens: aggregate.tokens,
-                })
-                .collect(),
+            segments: family_segments(app, models),
             total: day.tokens.total(),
         });
     }
@@ -479,6 +484,31 @@ mod tests {
             })
             .collect();
         app
+    }
+
+    #[test]
+    fn daily_chart_combines_models_of_one_family_before_splitting_a_cell() {
+        let mut app = app_with_models(120, &["gpt-5.5", "claude-sonnet-4-6", "claude-opus-4-7"]);
+        let mut today = app.usage().daily[0].clone();
+        let client = today.client_breakdown.values_mut().next().unwrap();
+        for (model, tokens) in client.models.iter_mut().zip([380_000, 310_000, 310_000]) {
+            model.tokens = UsageTokenBreakdown {
+                input: tokens,
+                ..Default::default()
+            };
+            client.tokens = client.tokens.checked_add(&model.tokens).unwrap();
+        }
+        today.tokens = client.tokens.clone();
+        app.usage_mut_for_test().daily = vec![today];
+
+        let mut terminal = Terminal::new(TestBackend::new(1, 3)).unwrap();
+        terminal
+            .draw(|frame| render_chart(frame, &app, ChartGranularity::Daily, frame.area()))
+            .unwrap();
+        let cell = &terminal.backend().buffer()[(0, 0)];
+        assert_eq!(cell.symbol(), "▅");
+        assert_eq!(cell.fg, app.model_color("claude-opus-4-7"));
+        assert_eq!(cell.bg, app.model_color("gpt-5.5"));
     }
 
     #[test]

@@ -10,6 +10,8 @@
 //!   chart area, without a y-axis gutter or title row.
 //! - Rows relative to the chart area: bars occupy rows `0..h-2`, row `h-2` is a
 //!   baseline of '─', row `h-1` holds the date labels.
+//! - Full cells split two family colors vertically in eighths. Partial cells
+//!   keep the panel background and divide the bar's width among families.
 //! - A single dotted gridline ('┄') crosses the vertical middle of the bar
 //!   field; it is drawn before the bars so it only shows through empty cells.
 //! - A compact `peak {max}` marker overlays the top-right of bar row 0.
@@ -27,10 +29,9 @@ use crate::tui::model::TuiModel;
 /// 8-level block characters for sub-cell precision (matching OpenTUI)
 const BLOCKS: &[char] = &[' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// A single model's contribution to a bar
+/// One model family's contribution, ordered from the bottom of the bar up.
 #[derive(Debug, Clone)]
-pub struct ModelSegment {
-    pub model_id: String,
+pub struct BarSegment {
     pub tokens: u64,
     pub color: Color,
 }
@@ -41,7 +42,7 @@ pub struct StackedBarData {
     pub date: String,
     /// Missing dates since the preceding recorded bar; zero for the first bar.
     pub empty_days_before: usize,
-    pub models: Vec<ModelSegment>,
+    pub segments: Vec<BarSegment>,
     pub total: u64,
 }
 
@@ -82,7 +83,7 @@ impl BarChartLayout {
     }
 }
 
-/// Render a stacked bar chart where each bar shows model breakdown
+/// Render a stacked bar chart showing the model family breakdown.
 pub fn render_stacked_bar_chart(
     frame: &mut Frame,
     app: &TuiModel,
@@ -103,15 +104,11 @@ pub fn render_stacked_bar_chart(
     };
     let chart_height = area.height.saturating_sub(2) as usize;
 
-    let scale = |tokens: u64| {
-        if app.settings.overview_log_scale {
-            (tokens as f64).ln_1p()
-        } else {
-            tokens as f64
-        }
-    };
     let peak = data.iter().map(|bar| bar.total).max().unwrap();
-    let scaled_peak = scale(peak);
+    let log_peak = app
+        .settings
+        .overview_log_scale
+        .then(|| (peak as f64).ln_1p());
 
     let buf = frame.buffer_mut();
 
@@ -126,35 +123,52 @@ pub fn render_stacked_bar_chart(
         }
     }
 
+    let mut bands = Vec::new();
     for (bar, &offset) in data.iter().zip(&layout.offsets) {
         if offset >= area.width as usize {
             break;
         }
-        if bar.total == 0 || bar.models.is_empty() {
+        if bar.total == 0 || bar.segments.is_empty() {
             continue;
         }
 
-        // Scale only the total. Map each row back to this bar's raw token
-        // range so the model colors keep their original proportions.
-        let total = scale(bar.total);
-        let tokens_per_unit = bar.total as f64 / total;
-        let mut models: Vec<_> = bar.models.iter().collect();
-        models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+        // Work in raw tokens. In log mode, adjust the full-height range for
+        // this bar so only its height changes, preserving family proportions.
+        let total = bar.total as f64;
+        let full_height_tokens = match log_peak {
+            Some(log_peak) => (log_peak / total.ln_1p()) * total,
+            None => peak as f64,
+        };
+        let row_boundary = |row: usize| row as f64 * full_height_tokens / chart_height as f64;
+        let width = layout.bar_width.min(area.width as usize - offset);
+        bands.clear();
+        let mut bottom = 0_u64;
+        for segment in &bar.segments {
+            let top = bottom
+                .checked_add(segment.tokens)
+                .expect("bar token total exceeds u64::MAX");
+            bands.push(Band {
+                start: bottom as f64,
+                end: top as f64,
+                color: segment.color,
+            });
+            bottom = top;
+        }
 
         for row in 0..chart_height {
-            let start = (row as f64 / chart_height as f64) * scaled_peak;
+            let start = row_boundary(row);
             if start >= total {
                 break;
             }
-            let end = ((row + 1) as f64 / chart_height as f64) * scaled_peak;
-            let color = stacked_bar_color(&models, start * tokens_per_unit, end * tokens_per_unit);
+            let end = row_boundary(row + 1);
             let fill = (total - start) / (end - start);
-            let ch = BLOCKS[(fill * 8.0).floor().clamp(1.0, 8.0) as usize];
+            let eighths = (fill * 8.0).floor().clamp(1.0, 8.0) as usize;
             let y = area.y + (chart_height - 1 - row) as u16;
-
-            for x in offset..(offset + layout.bar_width).min(area.width as usize) {
-                buf[(area.x + x as u16, y)].set_char(ch).set_fg(color);
-            }
+            let end = end.min(total);
+            let first = bands.partition_point(|band| band.end <= start);
+            let last = bands.partition_point(|band| band.start < end);
+            let row_area = Rect::new(area.x + offset as u16, y, width as u16, 1);
+            render_bar_row(buf, row_area, &bands[first..last], start, end, eighths);
         }
     }
 
@@ -311,27 +325,108 @@ fn compact_tokens(tokens: u64) -> String {
     formatted
 }
 
-fn stacked_bar_color(models: &[&ModelSegment], row_start: f64, row_end: f64) -> Color {
-    let mut current_height: f64 = 0.0;
-    let mut max_overlap: f64 = 0.0;
-    let mut best_color = models[0].color;
+struct Band {
+    start: f64,
+    end: f64,
+    color: Color,
+}
 
-    for model in models {
-        let m_start = current_height;
-        let m_end = current_height + model.tokens as f64;
-        current_height += model.tokens as f64;
+impl Band {
+    fn overlap(&self, start: f64, end: f64) -> f64 {
+        (self.end.min(end) - self.start.max(start)).max(0.0)
+    }
+}
 
-        let overlap_start = m_start.max(row_start);
-        let overlap_end = m_end.min(row_end);
-        let overlap = (overlap_end - overlap_start).max(0.0);
-
-        if overlap > max_overlap {
-            max_overlap = overlap;
-            best_color = model.color;
+fn render_bar_row(
+    buf: &mut Buffer,
+    area: Rect,
+    bands: &[Band],
+    start: f64,
+    end: f64,
+    eighths: usize,
+) {
+    if let [band] = bands {
+        for x in area.x..area.right() {
+            buf[(x, area.y)]
+                .set_char(BLOCKS[eighths])
+                .set_fg(band.color);
         }
+        return;
     }
 
-    best_color
+    if eighths < 8 {
+        // One foreground per column. Largest remainder allocation keeps a
+        // substantial middle share visible even when it straddles a boundary.
+        let mut widths: Vec<_> = bands
+            .iter()
+            .map(|band| {
+                let share = band.overlap(start, end) / (end - start) * f64::from(area.width);
+                (share as u16, share.fract())
+            })
+            .collect();
+        let assigned: u16 = widths.iter().map(|(n, _)| n).sum();
+        for _ in assigned..area.width {
+            let (count, remainder) = widths
+                .iter_mut()
+                .rev()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            *count += 1;
+            *remainder = 0.0;
+        }
+        let mut x = area.x;
+        for (band, (count, _)) in bands.iter().zip(widths) {
+            for _ in 0..count {
+                buf[(x, area.y)]
+                    .set_char(BLOCKS[eighths])
+                    .set_fg(band.color);
+                x += 1;
+            }
+        }
+        return;
+    }
+
+    // Keep a horizontal boundary across the bar when two colors fit.
+    // For more colors, give each column an equal part of this row's range.
+    let step = (end - start) / f64::from(area.width);
+    for x in area.x..area.right() {
+        let (from, to) = if bands.len() == 2 {
+            (start, end)
+        } else {
+            let from = start + f64::from(x - area.x) * step;
+            (from, from + step)
+        };
+        let (ch, style) = full_bar_cell(bands, from, to);
+        buf[(x, area.y)].set_char(ch).set_style(style);
+    }
+}
+
+/// A cell has two colors. Keep the two largest overlaps in stack order.
+fn full_bar_cell(bands: &[Band], start: f64, end: f64) -> (char, Style) {
+    let mut first = (0.0, 0);
+    let mut second = (0.0, 0);
+    for (index, band) in bands.iter().enumerate() {
+        let share = band.overlap(start, end);
+        if share > first.0 {
+            second = first;
+            first = (share, index);
+        } else if share > second.0 {
+            second = (share, index);
+        }
+    }
+    let ((bottom, lower), (top, upper)) = if first.1 < second.1 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let split = (8.0 * bottom / (bottom + top)).round() as usize;
+    let lower = bands[lower].color;
+    let upper = bands[upper].color;
+    match split {
+        0 => ('█', Style::default().fg(upper)),
+        8 => ('█', Style::default().fg(lower)),
+        _ => (BLOCKS[split], Style::default().fg(lower).bg(upper)),
+    }
 }
 
 #[cfg(test)]
@@ -356,15 +451,18 @@ mod tests {
     }
 
     fn bar(date: &str, total: u64) -> StackedBarData {
+        segmented_bar(date, &[(total, Color::Green)])
+    }
+
+    fn segmented_bar(date: &str, parts: &[(u64, Color)]) -> StackedBarData {
         StackedBarData {
             date: date.to_string(),
             empty_days_before: 0,
-            models: vec![ModelSegment {
-                model_id: "test-model".to_string(),
-                tokens: total,
-                color: Color::Green,
-            }],
-            total,
+            segments: parts
+                .iter()
+                .map(|&(tokens, color)| BarSegment { tokens, color })
+                .collect(),
+            total: parts.iter().map(|&(tokens, _)| tokens).sum(),
         }
     }
 
@@ -391,15 +489,100 @@ mod tests {
     }
 
     #[test]
+    fn linear_chart_keeps_a_large_middle_share_across_two_rows() {
+        let app = make_app(120);
+        let today = segmented_bar(
+            "1/6",
+            &[
+                (600_000, Color::Red),
+                (800_000, Color::Blue),
+                (600_000, Color::Green),
+            ],
+        );
+        let data = [bar("1/5", 8_000_000), today];
+        let buf = render_chart(&app, Rect::new(0, 0, 4, 10), &data, 4, 10);
+        for x in 2..4 {
+            let lower = &buf[(x, 7)];
+            assert_eq!(lower.symbol(), "▅");
+            assert_eq!((lower.fg, lower.bg), (Color::Red, Color::Blue));
+            let upper = &buf[(x, 6)];
+            assert_eq!(upper.symbol(), "▃");
+            assert_eq!((upper.fg, upper.bg), (Color::Blue, Color::Green));
+            assert_eq!(buf[(x, 5)].symbol(), " ");
+        }
+    }
+
+    #[test]
+    fn linear_row_boundary_excludes_the_family_ending_on_it() {
+        let app = make_app(120);
+        // Ten tokens per row. Converting 10 to a share of 77 and back
+        // would include a sliver of red and split this row across columns.
+        let today = segmented_bar(
+            "1/6",
+            &[(10, Color::Red), (5, Color::Blue), (62, Color::Green)],
+        );
+        let data = [bar("1/5", 80), today];
+        let buf = render_chart(&app, Rect::new(0, 0, 4, 10), &data, 4, 10);
+        for x in 2..4 {
+            let cell = &buf[(x, 6)];
+            assert_eq!(cell.symbol(), "▄");
+            assert_eq!((cell.fg, cell.bg), (Color::Blue, Color::Green));
+        }
+    }
+
+    #[test]
+    fn crowded_full_row_shows_the_two_largest_shares_or_uses_extra_columns() {
+        let app = make_app(120);
+        let data = [segmented_bar(
+            "1/6",
+            &[(2, Color::Red), (3, Color::Blue), (3, Color::Green)],
+        )];
+        let narrow = render_chart(&app, Rect::new(0, 0, 1, 3), &data, 1, 3);
+        let cell = &narrow[(0, 0)];
+        assert_eq!(cell.symbol(), "▄");
+        assert_eq!((cell.fg, cell.bg), (Color::Blue, Color::Green));
+
+        let wide = render_chart(&app, Rect::new(0, 0, 2, 3), &data, 2, 3);
+        assert_eq!(row_string(&wide, 0), "▄▂");
+        assert_eq!(
+            (wide[(0, 0)].fg, wide[(0, 0)].bg),
+            (Color::Red, Color::Blue)
+        );
+        assert_eq!(
+            (wide[(1, 0)].fg, wide[(1, 0)].bg),
+            (Color::Blue, Color::Green)
+        );
+    }
+
+    #[test]
+    fn partial_rows_use_the_bar_width_without_filling_the_empty_background() {
+        let app = make_app(120);
+        let today = segmented_bar(
+            "1/6",
+            &[(15, Color::Red), (20, Color::Blue), (15, Color::Green)],
+        );
+        let data = [bar("1/5", 800), today];
+        for expected in [
+            vec![Color::Blue],
+            vec![Color::Red, Color::Blue],
+            vec![Color::Red, Color::Blue, Color::Blue, Color::Green],
+        ] {
+            let width = expected.len() as u16 * 2;
+            let buf = render_chart(&app, Rect::new(0, 0, width, 10), &data, width, 10);
+            for (i, color) in expected.into_iter().enumerate() {
+                let x = width / 2 + i as u16;
+                let cell = &buf[(x, 7)];
+                assert_eq!(cell.symbol(), "▄");
+                assert_eq!(cell.fg, color);
+                assert_eq!(cell.bg, buf[(x, 6)].bg);
+            }
+        }
+    }
+
+    #[test]
     fn log_scale_lifts_small_bars_and_keeps_raw_model_shares() {
         let mut app = make_app(120);
-        let mut small = bar("1/6", 255);
-        small.models[0].tokens = 195;
-        small.models.push(ModelSegment {
-            model_id: "a".to_string(),
-            tokens: 60,
-            color: Color::Blue,
-        });
+        let small = segmented_bar("1/6", &[(75, Color::Blue), (180, Color::Green)]);
         let data = [bar("1/5", 0), small, bar("1/7", 32_767)];
         let area = Rect::new(0, 0, 3, 10);
         let linear = render_chart(&app, area, &data, 3, 10);
@@ -414,7 +597,13 @@ mod tests {
         assert_eq!(row_string(&log, 4), "┄██");
         assert_eq!(row_string(&log, 7), " ██");
         assert_eq!(log[(1, 7)].fg, Color::Blue);
-        for y in 3..=6 {
+        // The blue segment occupies 75/255 of the scaled bar, about 1.25 rows.
+        assert_eq!(log[(1, 6)].symbol(), "▂");
+        assert_eq!(
+            (log[(1, 6)].fg, log[(1, 6)].bg),
+            (Color::Blue, Color::Green)
+        );
+        for y in 3..=5 {
             assert_eq!(log[(1, y)].fg, Color::Green);
         }
     }
@@ -436,7 +625,7 @@ mod tests {
         let data: Vec<StackedBarData> = (0..7)
             .map(|i| {
                 let mut bar = bar(&format!("1/{}", i + 1), 100);
-                bar.models[0].color = if i % 2 == 0 {
+                bar.segments[0].color = if i % 2 == 0 {
                     Color::Green
                 } else {
                     Color::Blue
@@ -464,7 +653,7 @@ mod tests {
                 assert_eq!(buf[(x, bar_y)].symbol(), "█", "width {width}, x {x}");
                 assert_eq!(
                     buf[(x, bar_y)].fg,
-                    data[bar_index].models[0].color,
+                    data[bar_index].segments[0].color,
                     "width {width}, x {x} belongs to bar {bar_index}"
                 );
             }

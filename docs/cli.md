@@ -65,9 +65,11 @@ On Overview, press `h` to switch between daily and hourly usage. Press lowercase
 `l` to switch between linear and logarithmic bar heights. Tokenx saves the
 scale for both views in [`overviewLogScale`](configuration.md#settings).
 Linear is the default. Log scale uses `ln(1 + tokens)` to make smaller bars
-visible alongside large peaks. Zero usage stays empty. Color segments show
-each model's share of the original total, and peak and average labels show
-the original token counts.
+visible alongside large peaks. Zero usage stays empty. In both modes, colors
+approximate each model family's share of the original token count. A full
+cell can show two colors in eighths. A partially filled row divides the
+available columns among families, so narrow bars may omit smaller shares.
+Peak and average labels show the original token counts.
 
 In lists, scrollable views, and the Group By picker, press `j` to move down
 or `k` to move up. The arrow keys work as usual. In the Clients picker,
