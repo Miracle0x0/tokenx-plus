@@ -262,18 +262,37 @@ pub(super) fn standard_content(
     actions: &ActionSet,
 ) -> FooterContent {
     debug_assert_ne!(app.current_tab, Tab::Sessions);
-    let summary = if let (Tab::Hourly, Some(detail)) = (app.current_tab, state.hourly_detail()) {
-        let count =
-            rust_i18n::t!("tui.ui.footer.count.clients", count = detail.rows.len()).into_owned();
-        usage_summary(
+    let summary = match (app.current_tab, state.hourly_detail()) {
+        (Tab::Hourly, Some(detail)) => detail_summary(
             app,
             actions,
-            detail.rows.iter().map(|r| r.tokens.total()).sum(),
-            detail.rows.iter().map(|r| r.cost).sum(),
-            count,
-        )
-    } else {
-        summary_row_line(app, actions)
+            detail.rows.iter().map(|r| (r.tokens.total(), r.cost)),
+            |count| rust_i18n::t!("tui.ui.footer.count.clients", count = count),
+        ),
+        (Tab::Models, _) if app.is_model_detail_active() => {
+            let order = app.model_render_order();
+            detail_summary(
+                app,
+                actions,
+                order.iter().map(|&index| {
+                    let row = app
+                        .model_at_source_index(index)
+                        .expect("model order must reference the current projection");
+                    (row.tokens.total(), row.cost)
+                }),
+                |count| rust_i18n::t!("tui.ui.footer.count.provider_rows", count = count),
+            )
+        }
+        (Tab::Daily, _) if app.is_daily_detail_active() => {
+            model_breakdown_summary(app, actions, app.daily_detail_rows().iter())
+        }
+        (Tab::Monthly, _) if app.is_period_detail_active_for_kind(PeriodKind::Monthly) => {
+            model_breakdown_summary(app, actions, app.period_detail_rows().iter())
+        }
+        (Tab::Weekly, _) if app.is_period_detail_active_for_kind(PeriodKind::Weekly) => {
+            model_breakdown_summary(app, actions, app.period_detail_rows().iter())
+        }
+        _ => summary_row_line(app, actions),
     };
     let content = FooterContent::new(
         standard_sort_controls(actions),
@@ -281,6 +300,31 @@ pub(super) fn standard_content(
         help_row_line(app, state, actions),
     );
     with_empty_scope(content, app, actions)
+}
+
+fn model_breakdown_summary<'a>(
+    app: &TuiModel,
+    actions: &ActionSet,
+    rows: impl Iterator<Item = &'a crate::tui::local_usage::DetailRow>,
+) -> ResponsiveLine {
+    detail_summary(
+        app,
+        actions,
+        rows.map(|r| (r.tokens.total(), r.cost)),
+        |count| rust_i18n::t!("tui.ui.footer.count.models", count = count),
+    )
+}
+
+fn detail_summary(
+    app: &TuiModel,
+    actions: &ActionSet,
+    rows: impl Iterator<Item = (u64, f64)>,
+    label: impl FnOnce(usize) -> Cow<'static, str>,
+) -> ResponsiveLine {
+    let (tokens, cost, count) = rows.fold((0, 0.0, 0), |(tokens, cost, count), (n, usd)| {
+        (tokens + n, cost + usd, count + 1)
+    });
+    usage_summary(app, actions, tokens, cost, label(count).into_owned())
 }
 
 pub(super) fn subscription_content(
@@ -852,11 +896,6 @@ fn current_count_label(app: &TuiModel) -> String {
             )
             .into_owned()
         }
-        Tab::Models if app.is_model_detail_active() => rust_i18n::t!(
-            "tui.ui.footer.count.provider_rows",
-            count = app.model_row_count()
-        )
-        .into_owned(),
         Tab::Models => rust_i18n::t!(
             "tui.ui.footer.count.models",
             count = app.usage().models.len()
@@ -865,21 +904,6 @@ fn current_count_label(app: &TuiModel) -> String {
         Tab::Agents => rust_i18n::t!(
             "tui.ui.footer.count.agents",
             count = app.usage().agents.len()
-        )
-        .into_owned(),
-        Tab::Daily if app.is_daily_detail_active() => rust_i18n::t!(
-            "tui.ui.footer.count.models",
-            count = app.daily_detail_row_count()
-        )
-        .into_owned(),
-        Tab::Monthly if app.is_period_detail_active_for_kind(PeriodKind::Monthly) => rust_i18n::t!(
-            "tui.ui.footer.count.models",
-            count = app.period_detail_row_count()
-        )
-        .into_owned(),
-        Tab::Weekly if app.is_period_detail_active_for_kind(PeriodKind::Weekly) => rust_i18n::t!(
-            "tui.ui.footer.count.models",
-            count = app.period_detail_row_count()
         )
         .into_owned(),
         Tab::Monthly => rust_i18n::t!(
@@ -1576,6 +1600,65 @@ mod tests {
         assert_eq!(line.spans[1].style.fg, Some(app.theme.text.secondary));
         assert_eq!(line.spans[2].style.fg, Some(app.theme.chrome.focus));
         assert_eq!(line.spans[4].style.fg, Some(app.theme.text.secondary));
+    }
+
+    #[test]
+    fn detail_footers_sum_all_selected_rows_and_restore_global_totals_on_back() {
+        use crate::tui::frame::TuiFrame;
+        use crate::tui::presentation::Presentation;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tokenx_engine::{
+            AttributedUsageRecord, CalendarContext, ClientId, DateRange, TokenBreakdown,
+        };
+
+        let messages = [
+            (ClientId::Codex, "other", "a", 1_700_000_000_000, 200),
+            (ClientId::Codex, "shared", "a", 1_720_000_000_000, 300),
+            (ClientId::Claude, "shared", "b", 1_720_000_000_000, 150),
+            (ClientId::Claude, "small", "b", 1_720_000_000_000, 50),
+        ]
+        .map(|(client, model, provider, time, input)| {
+            AttributedUsageRecord::new(
+                client,
+                model,
+                provider,
+                "session",
+                time,
+                TokenBreakdown {
+                    input,
+                    ..Default::default()
+                },
+                input as f64 / 100.0,
+            )
+        });
+        let summary = |frame: &TuiFrame| {
+            let (app, state) = (frame.model(), frame.pages());
+            let actions = ActionSet::for_view(app, state, Presentation::for_view(app, state));
+            standard_content(app, state, &actions).summary
+        };
+        for (tab, expected, count) in [
+            (Tab::Models, "450 | $4.50", "2 provider rows"),
+            (Tab::Monthly, "500 | $5.00", "2 models"),
+            (Tab::Weekly, "500 | $5.00", "2 models"),
+            (Tab::Daily, "500 | $5.00", "2 models"),
+            (Tab::Hourly, "500 | $5.00", "2 clients"),
+        ] {
+            let mut app = make_cold_app_on(tab);
+            let index = tokenx_engine::build_usage_index(
+                &messages,
+                DateRange::none(),
+                CalendarContext::explicit("UTC").unwrap(),
+            )
+            .unwrap();
+            app.install_generation_fixture(index, vec![], Default::default());
+            let mut frame = TuiFrame::new(app);
+            frame.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let detail = summary(&frame);
+            assert_eq!(line_text(detail.compact), expected, "{tab:?}");
+            assert!(line_text(detail.full).contains(count), "{tab:?}");
+            frame.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(line_text(summary(&frame).compact), "700 | $7.00", "{tab:?}");
+        }
     }
 
     #[test]

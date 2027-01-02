@@ -93,6 +93,10 @@ Monthly, Weekly, Daily, Hourly, Stats, Agents, and Sessions are intentionally
 TUI-only. Their richer interactions and cross-tab state are not duplicated in
 parallel CLI projection implementations.
 
+In Models, Monthly, Weekly, Daily and Hourly, the detail footer shows the
+token and cost subtotals for all rows in the selected breakdown, including
+rows outside the viewport. Returning to the list restores the overall totals.
+
 In the Hourly table, press Enter to see the selected hour broken down by
 client, ordered by token usage. Use `j` and `k` to move between clients.
 Esc or Backspace returns to the hour. The breakdown follows the active
