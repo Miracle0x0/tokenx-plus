@@ -204,6 +204,18 @@ fn q_exits_tui_successfully_after_restoring_terminal() {
 }
 
 #[test]
+fn terminal_requests_clicks_and_wheel_without_pointer_motion() {
+    let (status, output) = run_tui_with_input(b"q", false);
+    assert!(status.success());
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("\x1b[?1000h"));
+    assert!(output.contains("\x1b[?1006h"));
+    assert!(!output.contains("\x1b[?1002h"));
+    assert!(!output.contains("\x1b[?1003h"));
+    assert!(output.contains("\x1b[?1000l"));
+}
+
+#[test]
 fn ctrl_c_exits_tui_with_130_after_restoring_terminal() {
     let (status, output) = run_tui_with_input(b"\x03", false);
     assert_eq!(

@@ -44,7 +44,7 @@ use crate::acquisition::acquisition_engine;
 use crate::generation_cache::{CacheResult, RetryBackoff};
 use anyhow::Result;
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture},
+    event::DisableMouseCapture,
     execute,
     terminal::{
         disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
@@ -54,6 +54,15 @@ use ratatui::prelude::*;
 use tokenx_engine::Generation;
 
 type TuiTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+
+// Request button and wheel events with extended coordinates. Crossterm's
+// default ANSI capture also requests drag and hover reports, which can
+// crowd out keyboard input before the event reader gets to filter them.
+#[cfg(not(windows))]
+const MOUSE_CAPTURE: crossterm::style::Print<&str> =
+    crossterm::style::Print("\x1b[?1000h\x1b[?1015h\x1b[?1006h");
+#[cfg(windows)]
+const MOUSE_CAPTURE: crossterm::event::EnableMouseCapture = crossterm::event::EnableMouseCapture;
 
 struct TerminalSession {
     terminal: Option<TuiTerminal>,
@@ -74,7 +83,7 @@ impl TerminalSession {
         let mut stdout = io::stdout();
 
         let _ = execute!(stdout, SetTitle("Tokenx"));
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(stdout, EnterAlternateScreen, MOUSE_CAPTURE)?;
         session.terminal = Some(Terminal::new(CrosstermBackend::new(stdout))?);
 
         Ok(session)
@@ -408,11 +417,7 @@ fn run_loop_with_background(
         #[cfg(unix)]
         if sigcont_flag.swap(false, Ordering::Relaxed) {
             let _ = enable_raw_mode();
-            let _ = execute!(
-                terminal.backend_mut(),
-                EnterAlternateScreen,
-                EnableMouseCapture
-            );
+            let _ = execute!(terminal.backend_mut(), EnterAlternateScreen, MOUSE_CAPTURE);
             let _ = terminal.clear();
         }
         terminal.draw(|frame| tui_frame.render(frame))?;

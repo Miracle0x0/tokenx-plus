@@ -57,8 +57,9 @@ generation lifecycle.
 Terminal input polling starts after the terminal session is established.
 The frame loop owns the next animation deadline. A delayed frame handles
 one due tick alongside ready input or a background completion. Idle polls
-and pointer movement enqueue no work. A poll or read error reaches the
-event loop as a failure.
+and pointer movement enqueue no work. Unix terminals report clicks and
+wheel events without hover or drag tracking. Windows keeps native mouse
+capture. A poll or read error reaches the event loop as a failure.
 The loop exits through the existing shutdown path, which restores the terminal
 before draining background work.
 

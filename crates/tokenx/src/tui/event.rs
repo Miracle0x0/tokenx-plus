@@ -37,7 +37,11 @@ fn read_terminal_event(
     }
     Ok(match read()? {
         event::Event::Key(key) if should_forward_key_event(&key) => Some(Event::Key(key)),
-        event::Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => None,
+        event::Event::Mouse(mouse)
+            if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) =>
+        {
+            None
+        }
         event::Event::Mouse(mouse) => Some(Event::Mouse(mouse)),
         event::Event::Resize(width, height) => Some(Event::Resize(width, height)),
         _ => None,
@@ -194,11 +198,23 @@ mod tests {
                 Ok(None)
             ));
         }
-        mouse.kind = MouseEventKind::ScrollUp;
+        let left = event::MouseButton::Left;
+        mouse.kind = MouseEventKind::Drag(left);
         assert!(matches!(
-            read_terminal_event(Duration::ZERO, |_| Ok(true), || Ok(event::Event::Mouse(mouse))),
-            Ok(Some(Event::Mouse(actual))) if actual == mouse
+            read_terminal_event(
+                Duration::ZERO,
+                |_| Ok(true),
+                || Ok(event::Event::Mouse(mouse))
+            ),
+            Ok(None)
         ));
+        for kind in [MouseEventKind::ScrollUp, MouseEventKind::Down(left)] {
+            mouse.kind = kind;
+            assert!(matches!(
+                read_terminal_event(Duration::ZERO, |_| Ok(true), || Ok(event::Event::Mouse(mouse))),
+                Ok(Some(Event::Mouse(actual))) if actual == mouse
+            ));
+        }
     }
 
     #[test]
