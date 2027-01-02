@@ -469,6 +469,7 @@ fn cmd_with_home(tmp: &Path) -> Command {
     cmd.env("HOME", tmp)
         .env_remove("TOKENX_CONFIG_DIR")
         .env_remove("DSH_HOME")
+        .env_remove("GEMINI_CLI_HOME")
         .env_remove("XDG_DATA_HOME");
     cmd
 }
@@ -478,6 +479,7 @@ fn cmd_with_process_home(tmp: &Path) -> Command {
     cmd.args(["--language", "en"]);
     cmd.env("HOME", tmp)
         .env_remove("DSH_HOME")
+        .env_remove("GEMINI_CLI_HOME")
         .env_remove("XDG_DATA_HOME");
     cmd
 }
@@ -494,6 +496,7 @@ fn offline_cmd_with_home(tmp: &Path) -> Command {
         .env_remove("no_proxy")
         .env_remove("TOKENX_CONFIG_DIR")
         .env_remove("DSH_HOME")
+        .env_remove("GEMINI_CLI_HOME")
         .env_remove("XDG_DATA_HOME");
     cmd
 }
@@ -1758,6 +1761,53 @@ fn test_models_dsh_corrupt_zstd_is_reported_as_unavailable() {
         .unwrap()
         .iter()
         .any(|issue| issue["client"] == "dsh" && issue["issue"] == "input-unavailable"));
+}
+
+#[test]
+fn gemini_home_selects_the_named_project_tree_across_warm_reads() {
+    let home = create_empty_fixture_dir();
+    let profile = TempDir::new().unwrap();
+    let write_project = |root: &Path, input: i64| {
+        let project = root.join("tmp/demo");
+        fs::create_dir_all(project.join("chats")).unwrap();
+        fs::write(project.join(".project_root"), "/work/demo").unwrap();
+        let session = serde_json::json!({
+            "sessionId":"s1", "messages":[{"id":"m1","type":"gemini","model":"gemini-2.5-pro",
+                "timestamp":"2026-12-21T07:00:00Z","tokens":{"input":input}}]
+        });
+        fs::write(project.join("chats/session-01.json"), session.to_string()).unwrap();
+    };
+    write_project(&home.path().join(".gemini"), 11);
+    write_project(profile.path(), 99);
+    let report = |root: &Path, explicit_home: bool| {
+        let mut cmd = cmd_with_home(home.path());
+        cmd.env("GEMINI_CLI_HOME", root).args([
+            "models",
+            "--offline",
+            "--client",
+            "gemini",
+            "--json",
+            "--no-spinner",
+        ]);
+        if explicit_home {
+            cmd.arg("--home").arg(home.path());
+        }
+        let document: serde_json::Value =
+            serde_json::from_slice(&cmd.assert().success().get_output().stdout).unwrap();
+        assert_eq!(document["health"]["complete"], true);
+        document["data"]["totals"]["tokens"].as_u64().unwrap()
+    };
+    assert_eq!(report(profile.path(), false), 0);
+    write_project(&profile.path().join(".gemini"), 22);
+    cmd_with_home(home.path())
+        .env("GEMINI_CLI_HOME", profile.path())
+        .args(["--offline", "cache", "warm", "--client", "gemini"])
+        .assert()
+        .success();
+    assert_eq!(report(profile.path(), false), 22);
+    assert_eq!(report(profile.path(), true), 11);
+    assert_eq!(report(Path::new("   "), false), 11);
+    assert_eq!(report(home.path(), false), 11);
 }
 
 #[test]

@@ -15,7 +15,8 @@ pub(crate) fn discover_default_scanned_units(
     fingerprint_policy: FingerprintPolicy,
     decoder: DecoderKind,
 ) -> Result<Vec<DiscoveredInput>, InputDiscoveryError> {
-    let default_root = source.resolve(ctx.home_dir);
+    let home = ctx.client_roots.for_client(client).unwrap_or(ctx.home_dir);
+    let default_root = source.resolve(home);
 
     let mut paths = scan_roots(ctx, [default_root], source.matcher())?;
     paths.extend(scan_roots(

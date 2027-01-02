@@ -167,6 +167,7 @@ fields, and blank patterns or targets are explicit configuration errors.
 | --- | --- |
 | `TOKENX_CONFIG_DIR` | Overrides the general config/cache root used by Tokenx. The value must be absolute. Surrounding whitespace is trimmed; empty and whitespace-only values are treated as unset. |
 | `XDG_DATA_HOME` | Selects OpenCode's data root as `<value>/opencode`. Must be absolute when non-empty; empty means unset. Captured at startup and disabled by explicit `--home`. |
+| `GEMINI_CLI_HOME` | Selects Gemini CLI sessions under `<value>/.gemini/tmp`. Captured at startup, ignored when blank or when `--home` is explicit. |
 | `TOKENX_USAGE_ZAI_CODING_PLAN_API_KEY` | Z.ai/Zhipu GLM Coding Plan quota key. |
 | `TOKENX_USAGE_KIMI_CODING_PLAN_API_KEY` | Kimi Coding Plan quota key. |
 | `TOKENX_USAGE_MINIMAX_TOKEN_PLAN_CN_KEY` | MiniMax CN Token Plan subscription key. |

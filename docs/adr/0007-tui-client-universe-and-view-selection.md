@@ -59,8 +59,9 @@ Only these events may scan inputs:
 2. automatic refresh;
 3. explicit local refresh.
 
-Built-in discovery resolves only the fixed platform paths for the current home
-directory. `scanner.extraScanPaths` is the sole authority for additional
+Built-in discovery resolves fixed platform paths beneath the selected home
+and honors documented client roots captured at startup unless `--home` is
+explicit. `scanner.extraScanPaths` is the sole authority for additional
 recursive client roots, while OpenCode uses the file-specific
 `scanner.opencodeDbPaths`.
 

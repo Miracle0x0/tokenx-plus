@@ -759,7 +759,11 @@ fn resolve_startup(
     };
     let client_roots = if args.home.is_none() {
         tokenx_engine::ClientRootOverrides {
-            dsh_home: resolve_dsh_home(),
+            dsh_home: client_home("DSH_HOME"),
+            gemini_cli_home: client_home("GEMINI_CLI_HOME")
+                .map(std::path::absolute)
+                .transpose()
+                .map_err(anyhow::Error::from)?,
             opencode_data_dir: std::env::var_os("XDG_DATA_HOME")
                 .filter(|value| !value.is_empty())
                 .map(|root| PathBuf::from(root).join("opencode")),
@@ -787,8 +791,8 @@ fn resolve_startup(
     })
 }
 
-fn resolve_dsh_home() -> Option<PathBuf> {
-    std::env::var_os("DSH_HOME")
+fn client_home(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
         .filter(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
 }

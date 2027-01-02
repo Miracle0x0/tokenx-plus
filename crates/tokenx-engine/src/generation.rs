@@ -268,6 +268,7 @@ impl PricingContext {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientRootOverrides {
     pub dsh_home: Option<PathBuf>,
+    pub gemini_cli_home: Option<PathBuf>,
     pub opencode_data_dir: Option<PathBuf>,
 }
 
@@ -275,12 +276,20 @@ impl ClientRootOverrides {
     pub(crate) fn for_client(&self, client: ClientId) -> Option<&std::path::Path> {
         match client {
             ClientId::Dsh => self.dsh_home.as_deref(),
+            ClientId::Gemini => self.gemini_cli_home.as_deref(),
             ClientId::OpenCode => self.opencode_data_dir.as_deref(),
             _ => None,
         }
     }
 
     fn validate(&self) -> Result<(), AcquisitionConfigError> {
+        if self
+            .gemini_cli_home
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(AcquisitionConfigError::EmptyHomeDirectory);
+        }
         if self
             .dsh_home
             .as_ref()
