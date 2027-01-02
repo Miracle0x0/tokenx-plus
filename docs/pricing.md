@@ -68,6 +68,12 @@ Claude numeric versions (`claude-opus-5-5` and `claude-opus-5.5`); dated,
 fast/batch, private, and route-specific variants remain distinct. Lookup results
 retain the raw catalog key.
 
+LiteLLM rows without rates may declare `alias_of`. Tokenx copies the full
+rate card from a directly priced target in the same provider namespace.
+Explicit prices, including zero, take precedence. Missing targets, indirect
+aliases, cycles and conflicting providers supply no rates. The selected
+alias key remains visible in `costProvenance`.
+
 The public-catalog order can be changed with `pricingSourceOrder` in
 `settings.json`, or from the TUI pricing-source order panel (`o`). The setting
 must contain all three public catalogs exactly once. Changing it invalidates the
@@ -255,9 +261,9 @@ Create `custom-pricing.json` in the Tokenx config directory:
 }
 ```
 
-Per-million-token fields are the recommended user-facing form. At least one of
-`input_cost_per_million_tokens` or `output_cost_per_million_tokens` must be
-present. Rates must be finite and nonnegative; an explicit zero means free.
+Supply at least one base input or output price, per token or per million
+tokens. Each rate accepts one unit only. Rates must be finite and nonnegative.
+An explicit zero means free.
 Cache-read and cache-creation prices are optional. Scoped rows must provide a
 rate for every used bucket.
 One-hour cache creation accepts
@@ -266,6 +272,11 @@ One-hour cache creation accepts
 or the corresponding per-token fields without `_per_million_tokens`.
 Haiku 5.5 also accepts `_above_100k_tokens` variants for input, output, cache
 read, ordinary cache write, and one-hour cache write, in both units.
+For 272k pricing, global and provider-scoped rows accept
+`cache_creation_input_token_cost_above_272k_tokens` or
+`cache_creation_input_token_cost_per_million_tokens_above_272k_tokens`.
+The selected write rate applies to all ordinary cache writes in a request
+with more than 272,000 prompt tokens.
 
 Overrides are exact-only and case-insensitive:
 
@@ -329,9 +340,10 @@ Pricing data is cached under `${TOKENX_CONFIG_DIR}/cache/`:
 - `pricing-openrouter.json`
 - `pricing-models-dev.json`
 
-Pricing cache schema 6 retains declared native provider identity and
-request-tier prices in the `version` and `data` envelope. File modification time
-determines the one-hour freshness window. Older formats are refreshed.
+Pricing cache schema 7 retains resolved LiteLLM aliases, declared native
+provider identity and request-tier prices in the `version` and `data` envelope.
+File modification time determines the one-hour freshness window. Older
+formats are refreshed.
 Identical fetched data renews only the file timestamp; changed data replaces
 the cache atomically. Deleting these files forces a fetch on the next online lookup
 or usage load that needs pricing; offline runs report missing catalogs.

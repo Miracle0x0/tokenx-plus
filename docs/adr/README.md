@@ -49,6 +49,7 @@ Architecture decision records (ADRs) document accepted Tokenx contracts and the 
 | [0043](0043-gemini-price-keys.md) | Gemini model names and price keys | Accepted |
 | [0044](0044-kunavo-request-pricing.md) | Kunavo request pricing from models.dev | Accepted |
 | [0045](0045-haiku-snapshot-cost.md) | Claude Code recorded cost for Haiku aggregates | Accepted |
+| [0046](0046-litellm-catalog-aliases.md) | Direct LiteLLM catalog aliases | Accepted |
 
 ## Conventions
 

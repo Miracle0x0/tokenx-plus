@@ -85,8 +85,10 @@ struct CustomModelPricing {
     output_cost_per_token_above_272k_tokens: Option<f64>,
     cache_creation_input_token_cost_per_million_tokens: Option<f64>,
     cache_creation_input_token_cost_per_million_tokens_above_200k_tokens: Option<f64>,
+    cache_creation_input_token_cost_per_million_tokens_above_272k_tokens: Option<f64>,
     cache_creation_input_token_cost: Option<f64>,
     cache_creation_input_token_cost_above_200k_tokens: Option<f64>,
+    cache_creation_input_token_cost_above_272k_tokens: Option<f64>,
     cache_creation_input_token_cost_per_million_tokens_above_1hr: Option<f64>,
     cache_creation_input_token_cost_per_million_tokens_above_1hr_above_200k_tokens: Option<f64>,
     cache_creation_input_token_cost_above_1hr: Option<f64>,
@@ -227,6 +229,12 @@ impl CustomModelPricing {
                 self.cache_creation_input_token_cost_above_200k_tokens,
                 "cache_creation_input_token_cost_per_million_tokens_above_200k_tokens",
                 "cache_creation_input_token_cost_above_200k_tokens",
+            )?,
+            cache_creation_input_token_cost_above_272k_tokens: price_field(
+                self.cache_creation_input_token_cost_per_million_tokens_above_272k_tokens,
+                self.cache_creation_input_token_cost_above_272k_tokens,
+                "cache_creation_input_token_cost_per_million_tokens_above_272k_tokens",
+                "cache_creation_input_token_cost_above_272k_tokens",
             )?,
             cache_creation_input_token_cost_above_1hr: price_field(
                 self.cache_creation_input_token_cost_per_million_tokens_above_1hr,
@@ -657,6 +665,68 @@ where
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn custom_long_writes_use_the_selected_request_rate_in_either_unit() {
+        use crate::pricing::{PricingService, UsagePricingContext};
+
+        for (suffix, rate) in [("", 7e-6), ("_per_million_tokens", 7.0)] {
+            let row = serde_json::json!({
+                "input_cost_per_million_tokens": 1,
+                "input_cost_per_million_tokens_above_272k_tokens": 2,
+                "cache_creation_input_token_cost_per_million_tokens": 3,
+                format!("cache_creation_input_token_cost{suffix}_above_272k_tokens"): rate
+            });
+            let config = serde_json::json!({
+                "models": {"global":row},
+                "provider_overrides": [{"provider_id":"gateway","model_id":"scoped","pricing":row}]
+            });
+            let custom = CustomPricing::load_from_str(
+                &config.to_string(),
+                Path::new("custom-pricing.json"),
+                &mut None,
+            );
+            let service = PricingService::new_with_custom(custom, HashMap::new(), HashMap::new());
+            for (model, billing_provider) in [("global", None), ("scoped", Some("gateway"))] {
+                for (input, expected) in [(271_000, 0.274), (271_001, 0.549002)] {
+                    let usage = crate::TokenBreakdown {
+                        input,
+                        cache_write: 1000,
+                        ..Default::default()
+                    };
+                    let cost = service
+                        .calculate_canonical_cost_with_provider_and_time(
+                            model,
+                            None,
+                            &usage,
+                            UsagePricingContext {
+                                billing_provider,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    assert!((cost - expected).abs() < 1e-12, "{model} {input}: {cost}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_write_overrides_reject_conflicting_units_and_negative_rates() {
+        for invalid in [
+            serde_json::json!({"cache_creation_input_token_cost_above_272k_tokens":-1}),
+            serde_json::json!({"cache_creation_input_token_cost_above_272k_tokens":0,
+                "cache_creation_input_token_cost_per_million_tokens_above_272k_tokens":1}),
+        ] {
+            let mut row: CustomModelPricing = serde_json::from_value(invalid).unwrap();
+            row.input_cost_per_token = Some(1.0);
+            let error = row.into_model_pricing().unwrap_err();
+            assert!(
+                error.contains("cache_creation_input_token_cost_above_272k_tokens"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn one_hour_rates_load_from_per_token_and_per_million_overrides() {

@@ -455,7 +455,7 @@ fn is_valid_price_value(value: f64) -> bool {
     value.is_finite() && value >= 0.0
 }
 
-fn has_any_usable_pricing(pricing: &ModelPricing) -> bool {
+pub(super) fn has_any_usable_pricing(pricing: &ModelPricing) -> bool {
     ordinary_rates(pricing).any(is_valid_price_value)
 }
 
@@ -509,32 +509,34 @@ fn ordinary_rates(pricing: &ModelPricing) -> impl Iterator<Item = f64> + '_ {
 // room for rounding in the sum of tier costs. Larger rates are still valid,
 // but we must compute each cost to observe possible non-finite rejections.
 pub(super) fn costs_always_finite(pricing: &ModelPricing) -> bool {
+    all_rates(pricing).all(|rate| (rate * (2.0 * i64::MAX as f64)).is_finite())
+}
+
+pub(super) fn all_rates(pricing: &ModelPricing) -> impl Iterator<Item = f64> + '_ {
     let tiers = &pricing.service_tiers;
-    ordinary_rates(pricing)
-        .chain(
-            [
-                pricing.cache_creation_input_token_cost_above_272k_tokens,
-                tiers.input_cost_per_token_priority,
-                tiers.output_cost_per_token_priority,
-                tiers.cache_read_input_token_cost_priority,
-                tiers.cache_creation_input_token_cost_priority,
-                tiers.input_cost_per_token_above_272k_tokens_priority,
-                tiers.output_cost_per_token_above_272k_tokens_priority,
-                tiers.cache_read_input_token_cost_above_272k_tokens_priority,
-                tiers.cache_creation_input_token_cost_above_272k_tokens_priority,
-                tiers.input_cost_per_token_flex,
-                tiers.output_cost_per_token_flex,
-                tiers.cache_read_input_token_cost_flex,
-                tiers.cache_creation_input_token_cost_flex,
-                tiers.input_cost_per_token_above_272k_tokens_flex,
-                tiers.output_cost_per_token_above_272k_tokens_flex,
-                tiers.cache_read_input_token_cost_above_272k_tokens_flex,
-                tiers.cache_creation_input_token_cost_above_272k_tokens_flex,
-            ]
-            .into_iter()
-            .flatten(),
-        )
-        .all(|rate| (rate * (2.0 * i64::MAX as f64)).is_finite())
+    ordinary_rates(pricing).chain(
+        [
+            pricing.cache_creation_input_token_cost_above_272k_tokens,
+            tiers.input_cost_per_token_priority,
+            tiers.output_cost_per_token_priority,
+            tiers.cache_read_input_token_cost_priority,
+            tiers.cache_creation_input_token_cost_priority,
+            tiers.input_cost_per_token_above_272k_tokens_priority,
+            tiers.output_cost_per_token_above_272k_tokens_priority,
+            tiers.cache_read_input_token_cost_above_272k_tokens_priority,
+            tiers.cache_creation_input_token_cost_above_272k_tokens_priority,
+            tiers.input_cost_per_token_flex,
+            tiers.output_cost_per_token_flex,
+            tiers.cache_read_input_token_cost_flex,
+            tiers.cache_creation_input_token_cost_flex,
+            tiers.input_cost_per_token_above_272k_tokens_flex,
+            tiers.output_cost_per_token_above_272k_tokens_flex,
+            tiers.cache_read_input_token_cost_above_272k_tokens_flex,
+            tiers.cache_creation_input_token_cost_above_272k_tokens_flex,
+        ]
+        .into_iter()
+        .flatten(),
+    )
 }
 
 fn has_time_period_pricing(pricing: &ModelPricing) -> bool {

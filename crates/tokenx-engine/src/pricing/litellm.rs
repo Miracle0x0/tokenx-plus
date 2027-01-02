@@ -1,4 +1,4 @@
-use super::{cache, http, CatalogFetchError};
+use super::{cache, http, lookup, CatalogFetchError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -62,6 +62,58 @@ pub struct ModelPricing {
 
 pub type PricingDataset = HashMap<String, ModelPricing>;
 
+#[derive(Deserialize)]
+struct CatalogRow {
+    #[serde(default)]
+    alias_of: serde_json::Value,
+    #[serde(flatten)]
+    pricing: ModelPricing,
+}
+
+fn namespace(key: &str) -> Option<&str> {
+    key.split_once('/').map(|(provider, _)| provider)
+}
+
+fn decode_catalog(body: &[u8]) -> serde_json::Result<PricingDataset> {
+    let rows: HashMap<String, CatalogRow> = serde_json::from_slice(body)?;
+    let mut prices = PricingDataset::with_capacity(rows.len());
+    // Read only the original rows so aliases cannot chain in any iteration order.
+    for (key, row) in &rows {
+        let Some(target_key) = row.alias_of.as_str() else {
+            continue;
+        };
+        if namespace(key) != namespace(target_key)
+            || lookup::all_rates(&row.pricing).next().is_some()
+        {
+            continue;
+        }
+        let Some(target) = rows.get(target_key) else {
+            continue;
+        };
+        let providers = row
+            .pricing
+            .litellm_provider
+            .as_ref()
+            .zip(target.pricing.litellm_provider.as_ref());
+        if providers.is_some_and(|(alias, target)| alias != target)
+            || !lookup::has_any_usable_pricing(&target.pricing)
+        {
+            continue;
+        }
+        let mut price = target.pricing.clone();
+        if price.litellm_provider.is_none() {
+            price
+                .litellm_provider
+                .clone_from(&row.pricing.litellm_provider);
+        }
+        prices.insert(key.clone(), price);
+    }
+    for (key, row) in rows {
+        prices.entry(key).or_insert(row.pricing);
+    }
+    Ok(prices)
+}
+
 pub fn load_cached(cache_dir: &Path) -> Option<PricingDataset> {
     cache::load_cache(cache_dir, CACHE_FILENAME)
 }
@@ -74,7 +126,7 @@ pub(super) const CATALOG: http::Catalog = http::Catalog {
     name: "LiteLLM",
     url: PRICING_URL,
     filename: CACHE_FILENAME,
-    decode: |body| serde_json::from_slice(body),
+    decode: decode_catalog,
 };
 
 pub async fn fetch(cache_dir: &Path) -> Result<PricingDataset, CatalogFetchError> {
@@ -87,6 +139,82 @@ mod tests {
     use std::io::{BufRead, Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn direct_alias_keeps_its_price_key_and_rates_across_cache_reuse() {
+        let data = (CATALOG.decode)(
+            br#"{
+            "gemini/gemini-4-helium":{"alias_of":"gemini/gemini-helium"},
+            "gemini/gemini-helium":{
+                "input_cost_per_token":0.0000015,
+                "output_cost_per_token":0.0000075,
+                "cache_read_input_token_cost":0.000000075
+            }
+        }"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        cache::save_cache(dir.path(), CACHE_FILENAME, &data).unwrap();
+        for prices in [data, load_cached(dir.path()).unwrap()] {
+            let service = crate::pricing::PricingService::new(prices, HashMap::new());
+            let model = "gemini-4-helium";
+            let row = service
+                .lookup_with_pricing_source_and_provider(model, Some("litellm"), Some("google"))
+                .unwrap();
+            assert_eq!(row.matched_key, "gemini/gemini-4-helium");
+            let cost = service
+                .calculate_cost(model, 1000, 100, 10000, 0, 0)
+                .unwrap();
+            assert!((cost - 0.003).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn aliases_never_replace_explicit_prices_or_cross_provider_boundaries() {
+        let data = decode_catalog(
+            br#"{
+            "a/base":{"input_cost_per_token":1,"output_cost_per_token":2},
+            "a/direct":{"alias_of":"a/base"},
+            "a/free":{"alias_of":"a/base","input_cost_per_token":0},
+            "a/tier":{"alias_of":"a/base","input_cost_per_token_priority":3},
+            "a/chain":{"alias_of":"a/direct"},
+            "a/cycle":{"alias_of":"a/cycle"},
+            "a/missing":{"alias_of":"a/absent"},
+            "a/malformed":{"alias_of":42},
+            "b/cross":{"alias_of":"a/base"},
+            "unscoped":{"alias_of":"a/base"},
+            "native":{"litellm_provider":"openai","input_cost_per_token":1},
+            "gpt-fixture":{"alias_of":"native"},
+            "gpt-alias":{"litellm_provider":"openai","alias_of":"bare"},
+            "bare":{"input_cost_per_token":0},
+            "conflict":{"litellm_provider":"other","alias_of":"native"}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(data["a/direct"].input_cost_per_token, Some(1.0));
+        assert_eq!(data["a/free"].input_cost_per_token, Some(0.0));
+        assert_eq!(data["a/free"].output_cost_per_token, None);
+        assert_eq!(data["gpt-alias"].input_cost_per_token, Some(0.0));
+        for key in ["gpt-fixture", "gpt-alias"] {
+            assert_eq!(data[key].litellm_provider.as_deref(), Some("openai"));
+        }
+        assert_eq!(
+            data["a/tier"].service_tiers.input_cost_per_token_priority,
+            Some(3.0)
+        );
+        for key in [
+            "a/tier",
+            "a/chain",
+            "a/cycle",
+            "a/missing",
+            "a/malformed",
+            "b/cross",
+            "unscoped",
+            "conflict",
+        ] {
+            assert_eq!(data[key].input_cost_per_token, None, "{key}");
+        }
+    }
 
     #[tokio::test]
     async fn incomplete_litellm_transfer_retries_before_decoding() {
