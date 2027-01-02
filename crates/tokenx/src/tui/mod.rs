@@ -314,6 +314,7 @@ pub fn run(runtime: tokio::runtime::Handle, plan: crate::cli::TuiPlan) -> Result
         #[cfg(unix)]
         &sigcont_flag,
     );
+    drop(events);
     shutdown_session(&mut tasks, terminal_session);
     result
 }
@@ -427,17 +428,20 @@ fn run_loop_with_background(
             }
             controller.start_persistence(tasks);
         }
-        match events.next()? {
-            Event::InputError(error) => return Err(error.into()),
-            Event::Tick => tui_frame.on_tick(),
-            Event::BackgroundReady => {}
-            Event::Key(key) => {
+        let (event, tick_due) = events.next()?;
+        match event {
+            Some(Event::InputError(error)) => return Err(error.into()),
+            Some(Event::BackgroundReady) | None => {}
+            Some(Event::Key(key)) => {
                 if let KeyEventOutcome::Exit(exit) = tui_frame.handle_key(key) {
                     return Ok(exit);
                 }
             }
-            Event::Mouse(mouse) => tui_frame.handle_mouse(mouse),
-            Event::Resize(w, h) => tui_frame.model_mut().handle_resize(w, h),
+            Some(Event::Mouse(mouse)) => tui_frame.handle_mouse(mouse),
+            Some(Event::Resize(w, h)) => tui_frame.model_mut().handle_resize(w, h),
+        }
+        if tick_due {
+            tui_frame.on_tick();
         }
     }
 }
